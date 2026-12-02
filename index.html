@@ -1,1 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#090e1b">
+<title>CONVERSA AI</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#090e1b;color:#edf3ff;font-family:Arial,sans-serif;padding:20px 16px 35px}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:25px}
+.logo{font-size:25px;font-weight:800;letter-spacing:1px}
+.logo span{color:#64aaff}
+.sub{font-size:11px;color:#8193ad;margin-top:5px;letter-spacing:1.5px}
+.status{font-size:11px;color:#69e6b0;border:1px solid #285a50;padding:7px 10px;border-radius:20px}
+h2{font-size:18px;margin:22px 0 12px}
+.panel{background:#111c30;border:1px solid #253653;border-radius:16px;padding:17px;margin-bottom:15px}
+.muted{color:#91a4c1;font-size:13px;line-height:1.5}
+.center{text-align:center}
+.mic{width:85px;height:85px;border-radius:50%;border:0;background:linear-gradient(145deg,#347fff,#7959ed);color:white;font-size:32px;margin:15px auto;display:block;box-shadow:0 0 28px #376dff55}
+.mic.listening{background:#d83f61;animation:pulse 1.5s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 15px #d83f6122}}
+button,select{font:inherit}
+.btn{border:1px solid #344968;background:#1b2b45;color:white;border-radius:10px;padding:12px 15px;font-weight:600}
+.primary{background:#347fff;border:0}
+.stop{background:#492334;border-color:#824055}
+textarea{width:100%;min-height:125px;background:#0a1425;color:#fff;border:1px solid #344968;border-radius:11px;padding:13px;font:14px/1.5 Arial;resize:vertical}
+select{width:100%;background:#0a1425;color:white;border:1px solid #344968;padding:13px;border-radius:10px}
+.actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}
+.actions button{flex:1}
+.result{white-space:pre-wrap;line-height:1.6;font-size:14px;color:#e4edff}
+.tag{display:inline-block;background:#203758;color:#9bc7ff;border-radius:20px;padding:6px 10px;font-size:11px;margin:3px}
+footer{text-align:center;color:#71839e;font-size:11px;margin-top:24px}
+hr{border:0;border-top:1px solid #263650;margin:17px 0}
+</style>
+</head>
+<body>
+<header>
+ <div>
+  <div class="logo">CONVERSA<span> AI</span></div>
+  <div class="sub">SOCIAL INTELLIGENCE ENGINE</div>
+ </div>
+ <div class="status" id="status">● READY</div>
+</header>
 
+<div class="panel center">
+ <div class="tag">REAL-TIME CONVERSATION ASSISTANT</div>
+ <h2>Listen. Understand. Respond.</h2>
+ <p class="muted">Activate your microphone when you want conversational assistance.</p>
+ <button class="mic" id="mic" onclick="toggleListening()">🎙</button>
+ <div id="micLabel">Tap to start listening</div>
+ <p class="muted" id="micInfo">Microphone is off. Nothing is being recorded.</p>
+ <div class="actions">
+  <button class="btn stop" onclick="stopListening()">STOP SESSION</button>
+  <button class="btn" onclick="clearSession()">CLEAR SESSION</button>
+ </div>
+</div>
+
+<h2>01 / Conversation transcript</h2>
+<div class="panel">
+ <p class="muted">Speech recognition transcript. Check the words and speaker labels before analysis.</p>
+ <textarea id="transcript" placeholder="Your conversation will appear here. You can also type or paste a conversation..."></textarea>
+ <p class="muted">Browser speech recognition availability varies. Speaker identification is not yet enabled.</p>
+</div>
+
+<h2>02 / Choose your intelligence mode</h2>
+<div class="panel">
+ <select id="mode">
+  <option value="Strategic">Strategic intelligence</option>
+  <option value="Psychological">Psychological analysis</option>
+  <option value="Witty">Witty comeback</option>
+  <option value="Diplomatic">Diplomatic response</option>
+  <option value="Assertive">Assertive response</option>
+  <option value="Humorous">Humour and wit</option>
+  <option value="Negotiator">Negotiation strategy</option>
+  <option value="Socratic">Socratic questioning</option>
+  <option value="Empathetic">Empathetic response</option>
+ </select>
+ <button class="btn primary" style="width:100%;margin-top:13px" onclick="analyse()">✦ ANALYSE CONVERSATION</button>
+</div>
+
+<h2>03 / Your AI advisor</h2>
+<div class="panel">
+ <div class="muted" id="resultStatus">WAITING FOR CONVERSATION</div>
+ <hr>
+ <div class="result" id="result">Your intelligent response suggestions will appear here when the AI service is connected.</div>
+</div>
+
+<h2>04 / Quick actions</h2>
+<div class="panel">
+ <div class="actions">
+  <button class="btn" onclick="quick('Give me a clever comeback.')">Clever comeback</button>
+  <button class="btn" onclick="quick('What question should I ask next?')">Smart question</button>
+ </div>
+ <div class="actions">
+  <button class="btn" onclick="quick('Analyse possible manipulation or pressure.')">Detect manipulation</button>
+  <button class="btn" onclick="quick('Tell me the best strategic next move.')">Best next move</button>
+ </div>
+</div>
+
+<footer>
+ CONVERSA AI · PRIVATE SESSION MODE<br>
+ No conversation history is saved by this interface.
+</footer>
+
+<script>
+let recognition=null;
+let listening=false;
+let finalText="";
+
+const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+
+function toggleListening(){
+ if(listening){stopListening();return;}
+ if(!SpeechRecognition){
+  document.getElementById("micInfo").textContent=
+  "Speech recognition is not supported in this browser. You can type or paste the conversation.";
+  return;
+ }
+ recognition=new SpeechRecognition();
+ recognition.continuous=true;
+ recognition.interimResults=true;
+ recognition.lang="en-US";
+ recognition.onresult=(event)=>{
+  let interim="";
+  for(let i=event.resultIndex;i<event.results.length;i++){
+   const part=event.results[i][0].transcript;
+   if(event.results[i].isFinal) finalText+=part+" ";
+   else interim+=part;
+  }
+  document.getElementById("transcript").value=finalText+interim;
+ };
+ recognition.onerror=(event)=>{
+  document.getElementById("micInfo").textContent="Microphone error: "+event.error;
+  stopListening();
+ };
+ recognition.onend=()=>{
+  if(listening){
+   try{recognition.start();}catch(e){}
+  }
+ };
+ try{
+  recognition.start();
+  listening=true;
+  document.getElementById("mic").classList.add("listening");
+  document.getElementById("micLabel").textContent="Listening...";
+  document.getElementById("status").textContent="● LISTENING";
+  document.getElementById("micInfo").textContent="Microphone active. Stop when the conversation ends.";
+ }catch(e){
+  document.getElementById("micInfo").textContent="Could not start microphone. Check browser permissions.";
+ }
+}
+
+function stopListening(){
+ listening=false;
+ if(recognition){recognition.onend=null;recognition.stop();recognition=null;}
+ document.getElementById("mic").classList.remove("listening");
+ document.getElementById("micLabel").textContent="Listening stopped";
+ document.getElementById("status").textContent="● READY";
+ document.getElementById("micInfo").textContent="Microphone off.";
+ finalText=document.getElementById("transcript").value;
+}
+
+function clearSession(){
+ stopListening();
+ finalText="";
+ document.getElementById("transcript").value="";
+ document.getElementById("result").textContent="Your intelligent response suggestions will appear here.";
+ document.getElementById("resultStatus").textContent="WAITING FOR CONVERSATION";
+}
+
+async function analyse(extra=""){
+ const transcript=document.getElementById("transcript").value.trim();
+ if(!transcript){
+  alert("First enter or capture a conversation.");
+  return;
+ }
+ stopListening();
+ document.getElementById("resultStatus").textContent="ANALYSING...";
+ document.getElementById("result").textContent="Connecting to your secure AI service...";
+ try{
+  const response=await fetch("/api/analyze",{
+   method:"POST",
+   headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({
+    transcript,
+    mode:document.getElementById("mode").value,
+    instruction:extra
+   })
+  });
+  if(!response.ok) throw new Error("AI service is not configured yet.");
+  const data=await response.json();
+  document.getElementById("result").textContent=data.answer||"No response received.";
+  document.getElementById("resultStatus").textContent="ANALYSIS COMPLETE";
+ }catch(error){
+  document.getElementById("resultStatus").textContent="BACKEND NOT CONNECTED";
+  document.getElementById("result").textContent=
+  "Your interface is ready, but the secure AI connection is our next development step. Your API key will be stored securely on the server, never in this page.";
+ }
+}
+function quick(text){analyse(text);}
+window.addEventListener("pagehide",()=>{
+ if(recognition){listening=false;recognition.stop();}
+});
+</script>
+</body>
+   </html>
