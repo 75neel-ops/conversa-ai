@@ -1,3 +1,6 @@
+import time
+
+import requests
 import streamlit as st
 from openai import OpenAI
 
@@ -9,6 +12,8 @@ st.set_page_config(
 
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
 SUPPORTED_FORMATS = ["flac", "mp3", "mp4", "mpeg", "mpga", "m4a", "ogg", "wav", "webm"]
+ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com/v2"
+
 
 st.markdown("""
 <style>
@@ -40,8 +45,8 @@ def get_openai_client():
     return OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
 
 
-def transcribe_audio(file_name, file_bytes, content_type=None):
-    """Transcribe an in-memory audio file. Nothing is written to app storage."""
+def transcribe_with_openai(file_name, file_bytes, content_type=None):
+    """Fallback transcription. Audio is held in memory by this app."""
     if len(file_bytes) > MAX_AUDIO_BYTES:
         raise ValueError("This file is larger than 25 MB. Please compress it or upload a shorter recording.")
 
@@ -50,28 +55,140 @@ def transcribe_audio(file_name, file_bytes, content_type=None):
         file_bytes,
         content_type or "application/octet-stream"
     )
-    client = get_openai_client()
-    return client.audio.transcriptions.create(
+    result = get_openai_client().audio.transcriptions.create(
         model="gpt-transcribe",
         file=audio_file
     )
+    return result.text, "OpenAI", False
+
+
+def transcribe_with_speakers(file_bytes):
+    """Send audio to AssemblyAI and return a speaker-labelled transcript."""
+    if len(file_bytes) > MAX_AUDIO_BYTES:
+        raise ValueError("This file is larger than 25 MB. Please compress it or upload a shorter recording.")
+
+    api_key = st.secrets["ASSEMBLYAI_API_KEY"]
+    headers = {"authorization": api_key}
+
+    upload_response = requests.post(
+        f"{ASSEMBLYAI_BASE_URL}/upload",
+        headers={**headers, "content-type": "application/octet-stream"},
+        data=file_bytes,
+        timeout=120
+    )
+    upload_response.raise_for_status()
+    upload_url = upload_response.json().get("upload_url")
+    if not upload_url:
+        raise RuntimeError("AssemblyAI did not return an audio upload URL.")
+
+    transcript_response = requests.post(
+        f"{ASSEMBLYAI_BASE_URL}/transcript",
+        headers={**headers, "content-type": "application/json"},
+        json={
+            "audio_url": upload_url,
+            "speaker_labels": True,
+            "language_detection": True
+        },
+        timeout=60
+    )
+    transcript_response.raise_for_status()
+    transcript_id = transcript_response.json().get("id")
+    if not transcript_id:
+        raise RuntimeError("AssemblyAI did not return a transcription job ID.")
+
+    progress = st.progress(0, text="Uploading and preparing speaker-separated transcription...")
+    for attempt in range(200):
+        poll_response = requests.get(
+            f"{ASSEMBLYAI_BASE_URL}/transcript/{transcript_id}",
+            headers=headers,
+            timeout=30
+        )
+        poll_response.raise_for_status()
+        job = poll_response.json()
+        status = job.get("status")
+
+        if status == "completed":
+            progress.progress(100, text="Speaker-separated transcription complete.")
+            utterances = job.get("utterances") or []
+            if utterances:
+                lines = []
+                for utterance in utterances:
+                    speaker = utterance.get("speaker") or "?"
+                    start = float(utterance.get("start") or 0) / 1000
+                    end = float(utterance.get("end") or 0) / 1000
+                    text = (utterance.get("text") or "").strip()
+                    if text:
+                        lines.append(
+                            f"[Speaker {speaker}] [{start:0.1f}s–{end:0.1f}s]: {text}"
+                        )
+                transcript_text = "\n".join(lines)
+            else:
+                transcript_text = job.get("text") or ""
+
+            if not transcript_text.strip():
+                raise RuntimeError("The service completed, but no speech could be transcribed.")
+            language = job.get("language_code") or "automatically detected"
+            return transcript_text, f"AssemblyAI · {language}", True
+
+        if status == "error":
+            raise RuntimeError(job.get("error") or "AssemblyAI could not process this recording.")
+
+        progress.progress(
+            min(95, int((attempt + 1) / 200 * 95)),
+            text="Transcribing audio and identifying speaker turns..."
+        )
+        time.sleep(3)
+
+    raise TimeoutError("Transcription is taking longer than expected. Please try again with a shorter recording.")
+
+
+def transcribe_recording(file_name, file_bytes, content_type, use_speaker_labels):
+    if use_speaker_labels:
+        return transcribe_with_speakers(file_bytes)
+    return transcribe_with_openai(file_name, file_bytes, content_type)
 
 
 st.markdown("# 🧠 CONVERSA AI")
 st.caption("THE HUMAN CONVERSATION INTELLIGENCE LAB")
 st.markdown("---")
 
-# Clear the current in-memory session before creating the widgets.
 if st.button("🗑 CLEAR SESSION", use_container_width=True):
     for key in (
         "transcript", "latest", "context", "audio_recording",
-        "uploaded_recording", "analysis_result"
+        "uploaded_recording", "analysis_result", "transcription_provider",
+        "speaker_labels_used"
     ):
         st.session_state.pop(key, None)
     st.rerun()
 
 st.markdown("### 🎙️ Record or upload a conversation")
 st.write("Use your microphone for a new recording, or upload an existing recording from your device.")
+
+assemblyai_available = "ASSEMBLYAI_API_KEY" in st.secrets
+if assemblyai_available:
+    use_speaker_labels = st.checkbox(
+        "Enable automatic speaker separation (send audio to AssemblyAI)",
+        value=False,
+        help="AssemblyAI will process the audio, detect speaker turns and return timestamps. Speaker labels such as A and B do not identify real-world people."
+    )
+    st.caption(
+        "When enabled, the recording is sent to AssemblyAI for transcription and speaker separation. "
+        "When disabled, the existing OpenAI transcription route is used."
+    )
+else:
+    use_speaker_labels = False
+    st.info(
+        "Speaker separation is not active yet. Add ASSEMBLYAI_API_KEY to Streamlit Secrets "
+        "to enable it. OpenAI transcription will continue to work."
+    )
+
+
+def save_transcription(result):
+    transcript_text, provider, has_speakers = result
+    st.session_state["transcript"] = transcript_text
+    st.session_state["transcription_provider"] = provider
+    st.session_state["speaker_labels_used"] = has_speakers
+
 
 with st.expander("🎙️ Record a new conversation", expanded=True):
     st.info(
@@ -88,20 +205,21 @@ with st.expander("🎙️ Record a new conversation", expanded=True):
         if st.button("✦ TRANSCRIBE MICROPHONE RECORDING", use_container_width=True):
             try:
                 with st.spinner("Transcribing your recording..."):
-                    result = transcribe_audio(
+                    result = transcribe_recording(
                         recording.name or "microphone-recording.wav",
                         recording.getvalue(),
-                        recording.type or "audio/wav"
+                        recording.type or "audio/wav",
+                        use_speaker_labels
                     )
-                st.session_state["transcript"] = result.text
+                save_transcription(result)
                 st.success("Transcription ready. Review and edit it below.")
                 st.rerun()
             except KeyError:
-                st.error("OpenAI API key is missing from Streamlit Secrets.")
+                st.error("An API key is missing from Streamlit Secrets. Check OPENAI_API_KEY and ASSEMBLYAI_API_KEY.")
             except ValueError as e:
                 st.error(str(e))
             except Exception as e:
-                st.error("Transcription failed. Check your connection and OpenAI API access.")
+                st.error("Transcription failed. Check the selected provider's API access and try again.")
                 st.caption(str(e))
 
 with st.expander("📁 Upload an existing recording", expanded=True):
@@ -120,29 +238,31 @@ with st.expander("📁 Upload an existing recording", expanded=True):
         elif st.button("✦ TRANSCRIBE UPLOADED RECORDING", use_container_width=True):
             try:
                 with st.spinner("Transcribing the uploaded recording..."):
-                    result = transcribe_audio(
+                    result = transcribe_recording(
                         uploaded.name,
                         uploaded.getvalue(),
-                        uploaded.type
+                        uploaded.type,
+                        use_speaker_labels
                     )
-                st.session_state["transcript"] = result.text
+                save_transcription(result)
                 st.success("Transcription ready. Review and edit it below.")
                 st.rerun()
             except KeyError:
-                st.error("OpenAI API key is missing from Streamlit Secrets.")
+                st.error("An API key is missing from Streamlit Secrets. Check OPENAI_API_KEY and ASSEMBLYAI_API_KEY.")
             except ValueError as e:
                 st.error(str(e))
             except Exception as e:
-                st.error("Transcription failed. Check your connection and OpenAI API access.")
+                st.error("Transcription failed. Check the selected provider's API access and try again.")
                 st.caption(str(e))
 
+if st.session_state.get("transcription_provider"):
+    st.caption(f"Last transcription provider: {st.session_state['transcription_provider']}")
+    if st.session_state.get("speaker_labels_used"):
+        st.success("Speaker turns and timestamps are included. Speaker A/B labels are anonymous voice clusters, not verified identities.")
+
 st.caption(
-    "Recordings are processed in memory and sent to OpenAI for transcription. "
-    "This app does not save uploaded audio to a permanent database or recording folder."
-)
-st.caption(
-    "This version does not yet identify individual speakers. A conversation may be "
-    "transcribed as continuous text; speaker separation is planned for a later phase."
+    "The app does not save uploaded audio to a permanent database or recording folder. "
+    "Audio is sent only to the selected transcription provider."
 )
 
 st.markdown("---")
@@ -156,7 +276,7 @@ transcript = st.text_area(
         '[Speaker B]: "Why do you think that?"\n'
         '[Speaker A]: "I am just being realistic."'
     ),
-    height=220
+    height=260
 )
 
 latest = st.text_input(
@@ -265,7 +385,7 @@ Rules:
         except KeyError:
             st.error("OpenAI API key is not configured in Streamlit Secrets.")
         except Exception as e:
-            st.error("AI connection error. Check your connection and API account.")
+            st.error("AI connection error. Check your connection and OpenAI API account.")
             st.caption(str(e))
 
 st.markdown("---")
@@ -273,8 +393,10 @@ st.markdown("### 🔐 Privacy & limitations")
 st.caption(
     "The app does not write recordings or conversation history to a database or file. "
     "The current recording and transcript exist temporarily in the active app session. "
-    "Audio is sent to OpenAI for transcription and text is sent for analysis. "
-    "OpenAI API data-retention policies still apply. Only upload conversations you are "
-    "authorised to share, and obtain the other participants' consent where required."
+    "If speaker separation is enabled, audio is sent to AssemblyAI; otherwise audio is sent "
+    "to OpenAI for transcription. Text is sent to OpenAI for analysis. Provider retention "
+    "policies still apply. Speaker labels are estimates, not verified identities. "
+    "Only upload conversations you are authorised to share, and obtain other participants' "
+    "consent where required."
 )
 st.caption("CONVERSA AI · PRIVATE SESSION MODE · BUILT & OWNED BY NILANJANC")
