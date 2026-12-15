@@ -350,6 +350,13 @@ mode = st.selectbox(
     ]
 )
 
+analysis_depth = st.selectbox(
+    "Analysis depth",
+    ["Quick Review", "Deep Analysis", "Research Report"],
+    index=1,
+    help="Quick Review gives concise advice. Deep Analysis examines the conversation in detail. Research Report produces a structured evidence-led report."
+)
+
 st.markdown("### 🎯 Response preferences")
 tone = st.selectbox(
     "How should your response sound?",
@@ -369,7 +376,8 @@ if st.button("✦ ANALYSE CONVERSATION", use_container_width=True):
     else:
         try:
             client = get_openai_client()
-            prompt = f"""
+            if analysis_depth == "Quick Review":
+                prompt = f"""
 CONVERSATION:
 {transcript}
 
@@ -379,50 +387,83 @@ LATEST STATEMENT:
 SITUATION:
 {context or "Not specified"}
 
-SELECTED MODE:
-{mode}
+SELECTED MODE: {mode}
+PREFERRED TONE: {tone}
 
-PREFERRED TONE:
-{tone}
+Analyse the latest statement. Identify likely intention, possible emotional signals,
+what is explicit versus inferred, alternative explanations, conversational dynamics,
+and the best next move.
 
-Act as an expert conversational strategist, behavioural analyst
-and social intelligence advisor.
-
-Analyse the latest statement. Identify:
-1. The likely conversational intention, distinguishing evidence from inference.
-2. Possible emotional signals or conversational tactics, without claiming certainty.
-3. What is known, what is uncertain, and alternative explanations.
-4. The conversational dynamics and relevant context.
-5. The best next move.
-
-Then provide:
-BEST RESPONSE: A natural spoken reply.
-WITTY RESPONSE: A clever, memorable comeback.
-INTELLIGENT QUESTION: A thoughtful question.
-STRATEGIC ADVICE: What to do and what to avoid.
-
-Rules:
-- Every suggested spoken response must be under 15 words.
-- Sound natural, sharp, composed and human.
-- Avoid unnecessary aggression.
-- Never diagnose or claim to read someone's mind.
-- Adapt to the selected mode and tone.
-- Prioritise emotional intelligence and composure.
+Provide BEST RESPONSE, WITTY RESPONSE, INTELLIGENT QUESTION and STRATEGIC ADVICE.
+Every suggested spoken response must be under 15 words.
+Never diagnose, claim to read someone's mind, or present an inference as fact.
 """
+            else:
+                report_style = "a detailed, practical deep analysis" if analysis_depth == "Deep Analysis" else "a comprehensive research-style report"
+                prompt = f"""
+You are CONVERSA AI, producing {report_style} from the supplied conversation.
+
+CONVERSATION TRANSCRIPT:
+{transcript}
+
+LATEST STATEMENT (if supplied):
+{latest or "Not supplied"}
+
+SITUATION / CONTEXT:
+{context or "Not specified"}
+
+SELECTED ADVISORY MODE: {mode}
+PREFERRED RESPONSE TONE: {tone}
+
+Produce a structured report with these sections:
+
+1. EXECUTIVE SUMMARY — subject, central tension, key developments and main takeaway.
+2. CONVERSATION MAP — topics, turning points, requests, disagreements, agreements and open questions.
+3. EMOTIONAL SIGNAL TIMELINE — chronological entries with timestamp or transcript position,
+speaker, observed wording, possible emotional signal, confidence (low/medium/high), and
+a plausible alternative explanation. If timestamps are absent, do not invent them.
+4. SPEAKER-WISE COMMUNICATION PATTERNS — patterns in this conversation only, such as
+directness, questioning, listening, hedging, emotional language, topic shifts and cooperation.
+Support each observation with quotations. Do not infer stable personality or character.
+5. POSSIBLE INTENTIONS AND TACTICS — only plausible interpretations supported by wording.
+For each, give evidence, confidence, alternatives and what context is missing. Describe
+observable behaviour rather than casually labelling someone manipulative.
+6. CONTRADICTIONS AND REASONING — identify actual inconsistencies or reasoning errors
+only when supported by quoted passages. Distinguish contradiction from ambiguity or
+a change of mind. If none are clear, say so.
+7. INTERACTION DYNAMICS — reciprocity, turn-taking, topic control, escalation/de-escalation
+and agreement. Claim interruptions only when transcript evidence establishes them.
+8. EVIDENCE AND UNCERTAINTY — distinguish EXPLICIT statements, INFERENCE and SPECULATION.
+Attach confidence and alternative explanations to interpretations.
+9. PRACTICAL RECOMMENDATIONS — what to clarify, what to avoid, useful next steps,
+one natural suggested response and one thoughtful question, adapted to the selected mode.
+10. LIMITATIONS — private thoughts, true motives, identity, diagnosis, omitted context
+and vocal/acoustic cues cannot be established from transcript text alone.
+
+Safeguards:
+- Analyse only the supplied transcript and context. Quote accurately; never invent evidence.
+- Do not diagnose, mind-read, assign clinical labels or claim stable personality traits.
+- No claims about vocal emotion: this analysis receives transcript text, not acoustic cues.
+- Speaker labels are anonymous voice clusters, not verified identities.
+- Be fair to every speaker and include reasonable alternative explanations.
+- Short or ambiguous transcripts require appropriately limited conclusions.
+"""
+
             with st.spinner("🧠 Analysing conversational dynamics..."):
                 response = client.responses.create(
                     model="gpt-4.1-mini",
                     instructions=(
-                        "You are CONVERSA AI, an exceptionally intelligent "
-                        "conversational strategist. Give concise, practical, "
-                        "psychologically careful and socially intelligent advice."
+                        "You are CONVERSA AI, a careful evidence-led conversation analyst "
+                        "and conversational strategist. Distinguish explicit evidence from "
+                        "inference and speculation; never diagnose or claim access to private thoughts."
                     ),
                     input=prompt,
                     store=False
                 )
 
             st.markdown("---")
-            st.markdown("## 🧠 Your AI Advisor")
+            st.markdown("## 🧠 CONVERSA AI Analysis")
+            st.caption(f"Analysis depth: {analysis_depth} · Evidence-led transcript analysis")
             st.markdown(response.output_text)
             st.success("Analysis completed.")
 
