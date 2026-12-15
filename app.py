@@ -1,4 +1,7 @@
 import time
+import io
+import re
+from xml.sax.saxutils import escape
 
 import requests
 import streamlit as st
@@ -43,6 +46,89 @@ h1, h2, h3, p, label {
 
 def get_openai_client():
     return OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
+
+
+def build_report_pdf(report_text, depth, situation):
+    """Create a downloadable PDF in memory; no report file is persisted."""
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
+
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer, pagesize=A4, rightMargin=19 * mm, leftMargin=19 * mm,
+        topMargin=19 * mm, bottomMargin=18 * mm,
+        title="CONVERSA AI Conversation Analysis", author="CONVERSA AI"
+    )
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(
+        name="ReportTitle", parent=styles["Title"], fontName="Helvetica-Bold",
+        fontSize=19, leading=23, textColor=colors.HexColor("#17345f"),
+        alignment=TA_CENTER, spaceAfter=5 * mm
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportMeta", parent=styles["Normal"], fontSize=8.5,
+        textColor=colors.HexColor("#52627a"), alignment=TA_CENTER,
+        spaceAfter=5 * mm
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportH1", parent=styles["Heading1"], fontSize=13,
+        leading=16, textColor=colors.HexColor("#17345f"),
+        spaceBefore=5 * mm, spaceAfter=2 * mm, keepWithNext=True
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportH2", parent=styles["Heading2"], fontSize=10.5,
+        leading=13, textColor=colors.HexColor("#24528a"),
+        spaceBefore=3 * mm, spaceAfter=1.5 * mm, keepWithNext=True
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportBody", parent=styles["BodyText"], fontSize=9,
+        leading=13, spaceAfter=2 * mm
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportBullet", parent=styles["BodyText"], fontSize=9,
+        leading=12.5, leftIndent=12, firstLineIndent=-8, spaceAfter=1.5 * mm
+    ))
+    story = [
+        Paragraph("CONVERSA AI", styles["ReportTitle"]),
+        Paragraph("CONVERSATION INTELLIGENCE REPORT", styles["ReportMeta"]),
+        Paragraph(escape(f"Analysis depth: {depth} | Context: {situation or 'Not specified'}"),
+                  styles["ReportMeta"])
+    ]
+
+    for raw_line in report_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            story.append(Spacer(1, 1.5 * mm))
+            continue
+        if line.startswith("### "):
+            story.append(Paragraph(escape(line[4:]), styles["ReportH2"]))
+        elif line.startswith("## ") or line.startswith("# "):
+            heading = line[3:] if line.startswith("## ") else line[2:]
+            story.append(Paragraph(escape(heading), styles["ReportH1"]))
+        elif re.match(r"^[-*•]\s+", line):
+            item = re.sub(r"^[-*•]\s+", "", line)
+            story.append(Paragraph("&#8226; " + escape(item), styles["ReportBullet"]))
+        elif re.match(r"^\d+[.)]\s+", line):
+            story.append(Paragraph(escape(line), styles["ReportBullet"]))
+        else:
+            clean = re.sub(r"\*\*(.*?)\*\*", r"\1", line)
+            clean = re.sub(r"`([^`]+)`", r"\1", clean)
+            story.append(Paragraph(escape(clean), styles["ReportBody"]))
+
+    def add_page_number(canvas, document):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(colors.HexColor("#718096"))
+        canvas.drawString(19 * mm, 10 * mm, "CONVERSA AI | PRIVATE SESSION REPORT")
+        canvas.drawRightString(A4[0] - 19 * mm, 10 * mm, f"Page {document.page}")
+        canvas.restoreState()
+
+    doc.build(story, onFirstPage=add_page_number, onLaterPages=add_page_number)
+    return buffer.getvalue()
 
 
 def transcribe_with_openai(file_name, file_bytes, content_type=None):
@@ -179,7 +265,7 @@ if st.button("🗑 CLEAR SESSION", use_container_width=True):
     for key in (
         "transcript", "latest", "context", "audio_recording",
         "uploaded_recording", "analysis_result", "transcription_provider",
-        "speaker_labels_used"
+        "speaker_labels_used", "analysis_result", "analysis_depth_result"
     ):
         st.session_state.pop(key, None)
     st.rerun()
@@ -469,7 +555,19 @@ importance. For each, state the evidence, why it matters, a recommended next act
 and a useful clarifying question. Finish with a concise next-step plan and a suggested
 response suited to the selected advisory mode.
 
-16. LIMITATIONS — private thoughts, true motives, identity, diagnosis, omitted context
+16. EVIDENCE REGISTER — number the most important analytical claims. For each,
+include an exact supporting quotation (verbatim), speaker label if present, timestamp
+or transcript position if available, whether EXPLICIT or INFERENCE, confidence
+(high/medium/low), and a reasonable alternative explanation. If no direct supporting
+quote exists, mark the claim context-dependent. Never fabricate quotes, labels or times.
+
+17. CONFIDENCE AND UNCERTAINTY MATRIX — group findings into HIGHER SUPPORT (direct,
+unambiguous transcript evidence), MODERATE SUPPORT (reasonable interpretation with
+alternatives), and LOW SUPPORT / SPECULATIVE (limited or ambiguous evidence). State
+what evidence would strengthen or weaken each important interpretation. Confidence
+refers to support in this transcript, not certainty about private mental states.
+
+18. LIMITATIONS — private thoughts, true motives, identity, diagnosis, omitted context
 and vocal/acoustic cues cannot be established from transcript text alone.
 
 Safeguards:
@@ -497,6 +595,8 @@ Safeguards:
             st.markdown("## 🧠 CONVERSA AI Analysis")
             st.caption(f"Analysis depth: {analysis_depth} · Evidence-led transcript analysis")
             st.markdown(response.output_text)
+            st.session_state["analysis_result"] = response.output_text
+            st.session_state["analysis_depth_result"] = analysis_depth
             st.success("Analysis completed.")
 
         except KeyError:
@@ -504,6 +604,27 @@ Safeguards:
         except Exception as e:
             st.error("AI connection error. Check your connection and OpenAI API account.")
             st.caption(str(e))
+
+if st.session_state.get("analysis_result"):
+    st.markdown("---")
+    st.markdown("### 📄 Export your analysis")
+    st.caption("Generate a printable PDF in memory. CONVERSA AI does not save the report.")
+    try:
+        pdf_data = build_report_pdf(
+            st.session_state["analysis_result"],
+            st.session_state.get("analysis_depth_result", "Analysis"),
+            st.session_state.get("context", "")
+        )
+        st.download_button(
+            "⬇️ DOWNLOAD ANALYSIS AS PDF",
+            data=pdf_data,
+            file_name="conversa_ai_analysis_report.pdf",
+            mime="application/pdf",
+            use_container_width=True
+        )
+    except Exception as pdf_error:
+        st.error("The PDF could not be generated in this session.")
+        st.caption(str(pdf_error))
 
 st.markdown("---")
 st.markdown("### 🔐 Privacy & limitations")
