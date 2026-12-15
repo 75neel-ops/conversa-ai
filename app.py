@@ -87,6 +87,7 @@ def transcribe_with_speakers(file_bytes, language_choice):
         json={
             "audio_url": upload_url,
             "speaker_labels": True,
+            "speech_models": ["universal-2"] if language_choice == "bn" else ["universal-3-pro", "universal-2"],
             **(
                 {"language_detection": True}
                 if language_choice == "Auto-detect"
@@ -132,6 +133,24 @@ def transcribe_with_speakers(file_bytes, language_choice):
             if not transcript_text.strip():
                 raise RuntimeError("The service completed, but no speech could be transcribed.")
             language = job.get("language_code") or "automatically detected"
+            if language_choice == "bn":
+                romanized = get_openai_client().responses.create(
+                    model="gpt-4.1-mini",
+                    instructions=(
+                        "You are a Bengali-to-Roman transliterator. Convert Bengali-script speech "
+                        "into natural Bengali written with English/Roman letters (Banglish). "
+                        "Do not translate, summarize, correct, or rewrite the speech. Preserve "
+                        "the exact meaning, colloquial wording, repetitions, speaker labels, "
+                        "timestamps, punctuation, and line breaks. Keep labels such as [Speaker A] "
+                        "and timestamps unchanged. Output only the transliterated transcript."
+                    ),
+                    input=transcript_text,
+                    store=False
+                )
+                transcript_text = romanized.output_text.strip()
+                if not transcript_text:
+                    raise RuntimeError("Roman-letter conversion returned an empty transcript.")
+                return transcript_text, f"AssemblyAI · Bengali · Roman letters", True
             return transcript_text, f"AssemblyAI · {language}", True
 
         if status == "error":
@@ -184,7 +203,7 @@ if assemblyai_available:
             "Auto-detect"
         ],
         index=0,
-        help="Choose the language actually spoken in the recording. Bengali is selected by default."
+        help="Choose the language actually spoken. Bengali speech will be shown in English/Roman letters."
     )
     language_codes = {
         "Bengali (বাংলা)": "bn",
@@ -194,8 +213,8 @@ if assemblyai_available:
     }
     language_choice = language_codes[transcription_language]
     st.caption(
-        "When enabled, the recording is sent to AssemblyAI for transcription and speaker separation. "
-        "Bengali is selected by default. Choose Auto-detect only when the language is uncertain."
+        "When Bengali is selected, the app pins recognition to Bengali, then displays the Bengali words "
+        "using English/Roman letters (Banglish). This is transliteration, not translation."
     )
 else:
     use_speaker_labels = False
