@@ -1,6 +1,7 @@
 import time
 import io
 import re
+import json
 from xml.sax.saxutils import escape
 
 import requests
@@ -48,7 +49,7 @@ def get_openai_client():
     return OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
 
 
-def build_report_pdf(report_text, depth, situation):
+def build_report_pdf(report_text, depth, situation, visual_appendix=None):
     """Create a downloadable PDF in memory; no report file is persisted."""
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_CENTER
@@ -118,6 +119,11 @@ def build_report_pdf(report_text, depth, situation):
             clean = re.sub(r"\*\*(.*?)\*\*", r"\1", line)
             clean = re.sub(r"`([^`]+)`", r"\1", clean)
             story.append(Paragraph(escape(clean), styles["ReportBody"]))
+
+    if visual_appendix:
+        story.append(Paragraph("Conversation Dynamics Visual Lab", styles["ReportH1"]))
+        for appendix_line in visual_appendix.splitlines():
+            story.append(Paragraph(escape(appendix_line), styles["ReportBody"]))
 
     def add_page_number(canvas, document):
         canvas.saveState()
@@ -257,6 +263,137 @@ def transcribe_recording(file_name, file_bytes, content_type, use_speaker_labels
     return transcribe_with_openai(file_name, file_bytes, content_type)
 
 
+def derive_speaker_metrics(transcript_text):
+    """Derive cautious, transcript-based participation metrics."""
+    rows = []
+    pattern = re.compile(r"^\[Speaker\s+([^\]]+)\]\s+\[(\d+(?:\.\d+)?)s[–-](\d+(?:\.\d+)?)s\]:\s*(.*)$", re.IGNORECASE)
+    for line in transcript_text.splitlines():
+        match = pattern.match(line.strip())
+        if match:
+            speaker, start, end, words = match.groups()
+            rows.append({"speaker": f"Speaker {speaker.strip()}", "start": float(start), "end": float(end), "text": words.strip()})
+    if rows:
+        totals, turns = {}, {}
+        for row in rows:
+            speaker = row["speaker"]
+            totals[speaker] = totals.get(speaker, 0.0) + max(0.0, row["end"] - row["start"])
+            turns[speaker] = turns.get(speaker, 0) + 1
+        return {"labels": list(totals), "speaking_seconds": totals, "turns": turns, "method": "Measured from speaker-labelled timestamps"}
+    fallback = re.compile(r"^\[Speaker\s+([^\]]+)\]:\s*(.*)$", re.IGNORECASE)
+    totals, turns = {}, {}
+    for line in transcript_text.splitlines():
+        match = fallback.match(line.strip())
+        if match:
+            speaker, words = match.groups()
+            speaker = f"Speaker {speaker.strip()}"
+            totals[speaker] = totals.get(speaker, 0) + len(words.split())
+            turns[speaker] = turns.get(speaker, 0) + 1
+    if totals:
+        return {"labels": list(totals), "speaking_seconds": totals, "turns": turns, "method": "Approximate word counts (timestamps unavailable)"}
+    return None
+
+
+def create_visual_lab_insights(client, transcript_text):
+    prompt = f"""
+Return ONLY valid JSON with this shape:
+{{
+ "timeline":[{{"position":"opening/middle/ending or turn reference","topic":"short label","event":"observable development","evidence":"exact brief quote"}}],
+ "topic_links":[{{"from":"topic","to":"topic","relationship":"shift|return|related"}}],
+ "language_trends":[{{"segment":"opening|middle|ending","questions":0,"agreement_cues":0,"disagreement_cues":0,"emotional_wording":0}}]
+}}
+Maximum 6 timeline entries and 6 links. Use transcript order. Do not invent timestamps.
+Count visible textual cues only; emotional_wording means explicit emotion words, not inferred emotion.
+Counts are rough indicators, not psychological measurements. Use 0 for absent categories.
+Evidence quotes must be verbatim and brief.
+TRANSCRIPT:
+{transcript_text[:18000]}
+"""
+    result = client.responses.create(
+        model="gpt-4.1-mini",
+        instructions="Extract conservative, evidence-grounded conversation structure. Output valid JSON only.",
+        input=prompt,
+        store=False
+    )
+    data = json.loads((result.output_text or "").strip())
+    if not isinstance(data, dict):
+        raise ValueError("Visual data was not a JSON object.")
+    return data
+
+
+def render_visual_lab(transcript_text, client):
+    st.markdown("---")
+    st.markdown("## 📊 Conversation Dynamics Visual Lab")
+    st.caption("Participation metrics are transcript-derived. Topic and language patterns are AI-assisted text estimates, not measurements of inner emotion.")
+    metrics = derive_speaker_metrics(transcript_text)
+    if metrics:
+        st.markdown("### Speaker participation")
+        st.caption(metrics["method"])
+        left, right = st.columns(2)
+        with left:
+            st.write("**Speaking contribution**")
+            st.bar_chart(metrics["speaking_seconds"])
+        with right:
+            st.write("**Number of turns**")
+            st.bar_chart(metrics["turns"])
+        if metrics["method"].startswith("Measured"):
+            total = sum(metrics["speaking_seconds"].values())
+            if total:
+                st.write("Speaking-time share: " + " · ".join(f"{name}: {round(value / total * 100, 1)}%" for name, value in metrics["speaking_seconds"].items()))
+        else:
+            st.caption("Word counts are only a rough proxy for participation, not speaking time.")
+    else:
+        st.info("Speaker participation charts need speaker-labelled transcript lines. Enable speaker separation or add labels such as [Speaker A]:.")
+    if len(transcript_text.strip()) < 80:
+        st.info("The transcript is too short for a meaningful topic and language-trend map.")
+        return
+    try:
+        with st.spinner("Building topic and language-signal visualisations..."):
+            visual = create_visual_lab_insights(client, transcript_text)
+        timeline = visual.get("timeline") or []
+        if timeline:
+            st.markdown("### Conversation timeline")
+            for i, item in enumerate(timeline, 1):
+                st.markdown(f"**{i}. {item.get('position', 'Transcript')} — {item.get('topic', 'Topic')}**")
+                st.write(item.get("event", ""))
+                if item.get("evidence"):
+                    st.caption(f"Evidence: “{item['evidence']}”")
+        links = visual.get("topic_links") or []
+        if links:
+            st.markdown("### Topic relationship map")
+            for item in links:
+                st.markdown(f"**{item.get('from', 'Topic')}** → **{item.get('to', 'Topic')}** ({item.get('relationship', 'related')})")
+        trends = visual.get("language_trends") or []
+        if trends:
+            st.markdown("### Language-signal trends")
+            st.caption("Counts of visible textual cues by segment; these do not measure actual emotional states.")
+            segments = [str(item.get("segment", f"Segment {i+1}")) for i, item in enumerate(trends)]
+            series = {}
+            for key, label in (("questions", "Questions"), ("agreement_cues", "Agreement cues"), ("disagreement_cues", "Disagreement cues"), ("emotional_wording", "Explicit emotion words")):
+                series[label] = {segments[i]: max(0, int(item.get(key, 0) or 0)) for i, item in enumerate(trends)}
+            if any(any(values.values()) for values in series.values()):
+                st.line_chart(series)
+            st.dataframe([{"Segment": segments[i], **{label: values[segments[i]] for label, values in series.items()}} for i in range(len(segments))], use_container_width=True, hide_index=True)
+        appendix = ["CONVERSATION DYNAMICS VISUAL LAB"]
+        if metrics:
+            appendix.append(f"Participation method: {metrics['method']}")
+            for speaker in metrics["labels"]:
+                unit = "seconds" if metrics["method"].startswith("Measured") else "words"
+                appendix.append(f"{speaker}: {metrics['turns'].get(speaker, 0)} turns; {metrics['speaking_seconds'].get(speaker, 0)} {unit}.")
+        for item in timeline:
+            appendix.append(f"Timeline — {item.get('position', 'Transcript')}: {item.get('topic', 'Topic')}. {item.get('event', '')} Evidence: {item.get('evidence', '')}")
+        for item in links:
+            appendix.append(f"Topic connection — {item.get('from', 'Topic')} to {item.get('to', 'Topic')}: {item.get('relationship', 'related')}.")
+        for item in trends:
+            appendix.append(f"Language cues — {item.get('segment', 'Segment')}: questions {item.get('questions', 0)}, agreement {item.get('agreement_cues', 0)}, disagreement {item.get('disagreement_cues', 0)}, explicit emotion words {item.get('emotional_wording', 0)}.")
+        st.session_state["visual_lab_appendix"] = "\n".join(appendix)
+        st.success("Visual Lab generated.")
+    except Exception as error:
+        st.warning("The main analysis is ready, but the Visual Lab could not be generated this time.")
+        st.caption(str(error)[:300])
+
+
+
+
 st.markdown("# 🧠 CONVERSA AI")
 st.caption("THE HUMAN CONVERSATION INTELLIGENCE LAB")
 st.markdown("---")
@@ -265,7 +402,7 @@ if st.button("🗑 CLEAR SESSION", use_container_width=True):
     for key in (
         "transcript", "latest", "context", "audio_recording",
         "uploaded_recording", "analysis_result", "transcription_provider",
-        "speaker_labels_used", "analysis_result", "analysis_depth_result"
+        "speaker_labels_used", "analysis_result", "analysis_depth_result", "visual_lab_appendix"
     ):
         st.session_state.pop(key, None)
     st.rerun()
@@ -597,6 +734,9 @@ Safeguards:
             st.markdown(response.output_text)
             st.session_state["analysis_result"] = response.output_text
             st.session_state["analysis_depth_result"] = analysis_depth
+            st.session_state.pop("visual_lab_appendix", None)
+            if analysis_depth in ("Deep Analysis", "Research Report"):
+                render_visual_lab(transcript, client)
             st.success("Analysis completed.")
 
         except KeyError:
@@ -613,7 +753,8 @@ if st.session_state.get("analysis_result"):
         pdf_data = build_report_pdf(
             st.session_state["analysis_result"],
             st.session_state.get("analysis_depth_result", "Analysis"),
-            st.session_state.get("context", "")
+            st.session_state.get("context", ""),
+            st.session_state.get("visual_lab_appendix")
         )
         st.download_button(
             "⬇️ DOWNLOAD ANALYSIS AS PDF",
