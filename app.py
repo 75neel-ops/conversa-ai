@@ -62,7 +62,7 @@ def transcribe_with_openai(file_name, file_bytes, content_type=None):
     return result.text, "OpenAI", False
 
 
-def transcribe_with_speakers(file_bytes):
+def transcribe_with_speakers(file_bytes, language_choice):
     """Send audio to AssemblyAI and return a speaker-labelled transcript."""
     if len(file_bytes) > MAX_AUDIO_BYTES:
         raise ValueError("This file is larger than 25 MB. Please compress it or upload a shorter recording.")
@@ -87,7 +87,11 @@ def transcribe_with_speakers(file_bytes):
         json={
             "audio_url": upload_url,
             "speaker_labels": True,
-            "language_detection": True
+            **(
+                {"language_detection": True}
+                if language_choice == "Auto-detect"
+                else {"language_code": language_choice}
+            )
         },
         timeout=60
     )
@@ -142,9 +146,9 @@ def transcribe_with_speakers(file_bytes):
     raise TimeoutError("Transcription is taking longer than expected. Please try again with a shorter recording.")
 
 
-def transcribe_recording(file_name, file_bytes, content_type, use_speaker_labels):
+def transcribe_recording(file_name, file_bytes, content_type, use_speaker_labels, language_choice):
     if use_speaker_labels:
-        return transcribe_with_speakers(file_bytes)
+        return transcribe_with_speakers(file_bytes, language_choice)
     return transcribe_with_openai(file_name, file_bytes, content_type)
 
 
@@ -171,12 +175,31 @@ if assemblyai_available:
         value=False,
         help="AssemblyAI will process the audio, detect speaker turns and return timestamps. Speaker labels such as A and B do not identify real-world people."
     )
+    transcription_language = st.selectbox(
+        "Transcription language",
+        options=[
+            "Bengali (বাংলা)",
+            "English",
+            "Hindi",
+            "Auto-detect"
+        ],
+        index=0,
+        help="Choose the language actually spoken in the recording. Bengali is selected by default."
+    )
+    language_codes = {
+        "Bengali (বাংলা)": "bn",
+        "English": "en",
+        "Hindi": "hi",
+        "Auto-detect": "Auto-detect"
+    }
+    language_choice = language_codes[transcription_language]
     st.caption(
         "When enabled, the recording is sent to AssemblyAI for transcription and speaker separation. "
-        "When disabled, the existing OpenAI transcription route is used."
+        "Bengali is selected by default. Choose Auto-detect only when the language is uncertain."
     )
 else:
     use_speaker_labels = False
+    language_choice = "bn"
     st.info(
         "Speaker separation is not active yet. Add ASSEMBLYAI_API_KEY to Streamlit Secrets "
         "to enable it. OpenAI transcription will continue to work."
@@ -209,7 +232,8 @@ with st.expander("🎙️ Record a new conversation", expanded=True):
                         recording.name or "microphone-recording.wav",
                         recording.getvalue(),
                         recording.type or "audio/wav",
-                        use_speaker_labels
+                        use_speaker_labels,
+                        language_choice
                     )
                 save_transcription(result)
                 st.success("Transcription ready. Review and edit it below.")
@@ -242,7 +266,8 @@ with st.expander("📁 Upload an existing recording", expanded=True):
                         uploaded.name,
                         uploaded.getvalue(),
                         uploaded.type,
-                        use_speaker_labels
+                        use_speaker_labels,
+                        language_choice
                     )
                 save_transcription(result)
                 st.success("Transcription ready. Review and edit it below.")
