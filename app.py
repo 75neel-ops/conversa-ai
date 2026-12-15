@@ -437,7 +437,39 @@ and agreement. Claim interruptions only when transcript evidence establishes the
 Attach confidence and alternative explanations to interpretations.
 9. PRACTICAL RECOMMENDATIONS — what to clarify, what to avoid, useful next steps,
 one natural suggested response and one thoughtful question, adapted to the selected mode.
-10. LIMITATIONS — private thoughts, true motives, identity, diagnosis, omitted context
+10. EMOTIONAL PATTERN COMPARISON — compare each speaker's observable emotional
+language across the conversation. Note shifts, triggers in the surrounding exchange,
+and whether signals are explicit or inferred. Do not equate wording with a verified
+inner emotional state; include alternative explanations and confidence.
+
+11. INFLUENCE AND PERSUASION — identify evidence-backed techniques such as reasoning,
+reassurance, bargaining, social pressure, guilt framing, appeals to urgency or authority,
+and requests for commitment. Quote the relevant wording, explain its possible function,
+and distinguish ordinary persuasion from coercive or manipulative behaviour. Do not
+apply labels without clear evidence.
+
+12. TRUST-RELATED BEHAVIOURS AND RECIPROCITY — examine observable indicators such as
+answering questions, acknowledging concerns, sharing relevant information, keeping
+commitments stated in the conversation, mutual curiosity and cooperative problem-solving.
+Compare contributions fairly. State clearly that trust itself cannot be measured or
+confirmed from a transcript.
+
+13. UNRESOLVED OR POSSIBLY AVOIDED ISSUES — list questions left unanswered, topics
+repeatedly redirected, concerns acknowledged but not addressed, and ambiguities that
+need clarification. Do not infer secret motives or assume deliberate avoidance; give
+benign alternative explanations.
+
+14. CONVERSATION EVOLUTION — describe the opening, development, significant turning
+points and ending. Explain how the topic, tone expressed in wording, positions or
+cooperation changed. Use supplied timestamps where available; otherwise cite transcript
+positions or short exact quotations without inventing timestamps.
+
+15. PRIORITISED ACTIONABLE INTELLIGENCE — rank the most important findings by practical
+importance. For each, state the evidence, why it matters, a recommended next action,
+and a useful clarifying question. Finish with a concise next-step plan and a suggested
+response suited to the selected advisory mode.
+
+16. LIMITATIONS — private thoughts, true motives, identity, diagnosis, omitted context
 and vocal/acoustic cues cannot be established from transcript text alone.
 
 Safeguards:
