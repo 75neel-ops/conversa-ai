@@ -7,6 +7,9 @@ st.set_page_config(
     layout="centered"
 )
 
+MAX_AUDIO_BYTES = 25 * 1024 * 1024
+SUPPORTED_FORMATS = ["flac", "mp3", "mp4", "mpeg", "mpga", "m4a", "ogg", "wav", "webm"]
+
 st.markdown("""
 <style>
 .stApp {
@@ -32,59 +35,114 @@ h1, h2, h3, p, label {
 </style>
 """, unsafe_allow_html=True)
 
+
+def get_openai_client():
+    return OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
+
+
+def transcribe_audio(file_name, file_bytes, content_type=None):
+    """Transcribe an in-memory audio file. Nothing is written to app storage."""
+    if len(file_bytes) > MAX_AUDIO_BYTES:
+        raise ValueError("This file is larger than 25 MB. Please compress it or upload a shorter recording.")
+
+    audio_file = (
+        file_name,
+        file_bytes,
+        content_type or "application/octet-stream"
+    )
+    client = get_openai_client()
+    return client.audio.transcriptions.create(
+        model="gpt-transcribe",
+        file=audio_file
+    )
+
+
 st.markdown("# 🧠 CONVERSA AI")
-st.caption("YOUR PERSONAL SOCIAL INTELLIGENCE ENGINE")
+st.caption("THE HUMAN CONVERSATION INTELLIGENCE LAB")
 st.markdown("---")
 
 # Clear the current in-memory session before creating the widgets.
 if st.button("🗑 CLEAR SESSION", use_container_width=True):
-    for key in ("transcript", "latest", "context", "audio_recording"):
+    for key in (
+        "transcript", "latest", "context", "audio_recording",
+        "uploaded_recording", "analysis_result"
+    ):
         st.session_state.pop(key, None)
     st.rerun()
 
-st.markdown("### 🎙️ Record a conversation")
-st.info(
-    "Tap the microphone control, allow browser microphone access, "
-    "record a short conversation, then stop the recording."
-)
+st.markdown("### 🎙️ Record or upload a conversation")
+st.write("Use your microphone for a new recording, or upload an existing recording from your device.")
 
-recording = st.audio_input(
-    "Tap to start or stop recording",
-    sample_rate=16000,
-    key="audio_recording"
-)
+with st.expander("🎙️ Record a new conversation", expanded=True):
+    st.info(
+        "Select the microphone control, allow browser microphone access, "
+        "record your conversation, and stop when finished."
+    )
+    recording = st.audio_input(
+        "Record using your microphone",
+        sample_rate=16000,
+        key="audio_recording"
+    )
+    if recording is not None:
+        st.audio(recording)
+        if st.button("✦ TRANSCRIBE MICROPHONE RECORDING", use_container_width=True):
+            try:
+                with st.spinner("Transcribing your recording..."):
+                    result = transcribe_audio(
+                        recording.name or "microphone-recording.wav",
+                        recording.getvalue(),
+                        recording.type or "audio/wav"
+                    )
+                st.session_state["transcript"] = result.text
+                st.success("Transcription ready. Review and edit it below.")
+                st.rerun()
+            except KeyError:
+                st.error("OpenAI API key is missing from Streamlit Secrets.")
+            except ValueError as e:
+                st.error(str(e))
+            except Exception as e:
+                st.error("Transcription failed. Check your connection and OpenAI API access.")
+                st.caption(str(e))
 
-if st.button("✦ TRANSCRIBE RECORDING", use_container_width=True):
-    if recording is None:
-        st.warning("Record something first, then tap Transcribe.")
-    else:
-        try:
-            client = OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
-            audio_file = (
-                recording.name or "conversation.wav",
-                recording.getvalue(),
-                recording.type or "audio/wav"
-            )
-            with st.spinner("Listening to the recording and converting speech to text..."):
-                transcription = client.audio.transcriptions.create(
-                    model="gpt-transcribe",
-                    file=audio_file
-                )
-            st.session_state["transcript"] = transcription.text
-            st.success("Transcription ready. Review or edit the text below.")
-        except KeyError:
-            st.error("OpenAI API key is missing from Streamlit Secrets.")
-        except Exception as e:
-            st.error("Transcription failed. Check your connection and try again.")
-            st.caption(str(e))
+with st.expander("📁 Upload an existing recording", expanded=True):
+    uploaded = st.file_uploader(
+        "Choose an audio or video file",
+        type=SUPPORTED_FORMATS,
+        key="uploaded_recording",
+        help="Supported formats: FLAC, MP3, MP4, MPEG, MPGA, M4A, OGG, WAV and WEBM. Maximum size: 25 MB."
+    )
+    if uploaded is not None:
+        file_size_mb = len(uploaded.getvalue()) / (1024 * 1024)
+        st.caption(f"Selected: {uploaded.name} · {file_size_mb:.2f} MB")
+        st.audio(uploaded)
+        if len(uploaded.getvalue()) > MAX_AUDIO_BYTES:
+            st.error("This file exceeds the 25 MB transcription limit. Please compress it or choose a shorter recording.")
+        elif st.button("✦ TRANSCRIBE UPLOADED RECORDING", use_container_width=True):
+            try:
+                with st.spinner("Transcribing the uploaded recording..."):
+                    result = transcribe_audio(
+                        uploaded.name,
+                        uploaded.getvalue(),
+                        uploaded.type
+                    )
+                st.session_state["transcript"] = result.text
+                st.success("Transcription ready. Review and edit it below.")
+                st.rerun()
+            except KeyError:
+                st.error("OpenAI API key is missing from Streamlit Secrets.")
+            except ValueError as e:
+                st.error(str(e))
+            except Exception as e:
+                st.error("Transcription failed. Check your connection and OpenAI API access.")
+                st.caption(str(e))
 
 st.caption(
-    "This first microphone version records only while you use the recording control. "
-    "It does not listen continuously in the background."
+    "Recordings are processed in memory and sent to OpenAI for transcription. "
+    "This app does not save uploaded audio to a permanent database or recording folder."
 )
 st.caption(
-    "Speaker separation is not included in this first version; the transcript may "
-    "contain multiple voices without identifying each person."
+    "This version does not yet identify individual speakers. A conversation may be "
+    "transcribed as continuous text; speaker separation is planned for a later phase."
 )
 
 st.markdown("---")
@@ -95,10 +153,10 @@ transcript = st.text_area(
     key="transcript",
     placeholder=(
         '[Speaker A]: "People like you cannot handle this."\n'
-        '[User]: "Why do you think that?"\n'
+        '[Speaker B]: "Why do you think that?"\n'
         '[Speaker A]: "I am just being realistic."'
     ),
-    height=190
+    height=220
 )
 
 latest = st.text_input(
@@ -143,10 +201,10 @@ tone = st.selectbox(
 
 if st.button("✦ ANALYSE CONVERSATION", use_container_width=True):
     if not transcript.strip() and not latest.strip():
-        st.warning("Please record or enter a conversation first.")
+        st.warning("Please record, upload or enter a conversation first.")
     else:
         try:
-            client = OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
+            client = get_openai_client()
             prompt = f"""
 CONVERSATION:
 {transcript}
@@ -211,11 +269,12 @@ Rules:
             st.caption(str(e))
 
 st.markdown("---")
-st.markdown("### 🔐 Privacy")
+st.markdown("### 🔐 Privacy & limitations")
 st.caption(
     "The app does not write recordings or conversation history to a database or file. "
     "The current recording and transcript exist temporarily in the active app session. "
     "Audio is sent to OpenAI for transcription and text is sent for analysis. "
-    "OpenAI API data-retention policies still apply."
+    "OpenAI API data-retention policies still apply. Only upload conversations you are "
+    "authorised to share, and obtain the other participants' consent where required."
 )
-st.caption("CONVERSA AI · PRIVATE SESSION MODE")
+st.caption("CONVERSA AI · PRIVATE SESSION MODE · BUILT & OWNED BY NILANJANC")
