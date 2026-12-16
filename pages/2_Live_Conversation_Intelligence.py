@@ -53,14 +53,15 @@ with st.expander("Privacy and consent", expanded=True):
         - Every participant must give informed, voluntary consent before the microphone is activated.
         - Live audio is sent from the browser to this Streamlit server and then to
           OpenAI for live transcription.
-        - After you stop the session, the temporary in-memory audio buffer can be sent to
-          AssemblyAI for speaker-separated Bengali transcription. It is not written to a
-          local file or database; it remains in this browser session until processing
+        - After you stop the session, the temporary in-memory audio is sent to AssemblyAI
+          for speaker-turn timing and to OpenAI for a second Bengali transcription pass.
+          These steps keep speaker labels and Bengali words separate. Audio is not written
+          to a local file or database; it remains in this browser session until processing
           succeeds or you clear the session.
         - OpenAI and AssemblyAI provider retention policies apply to data sent to them.
         - Stop the stream immediately if any participant withdraws consent.
         - Do not enter names or other identifying details.
-        - AssemblyAI returns anonymous voice labels (A, B, etc.) after the session. These labels identify audio turns, not a person’s identity.
+        - AssemblyAI returns anonymous voice labels (A, B, etc.) after the session. OpenAI's Bengali transcription is aligned to those turns. Labels identify audio turns, not a person's identity.
         """
     )
 
@@ -550,7 +551,7 @@ def generate_post_session_report(segments, openai_key):
 
 
 consent = st.checkbox(
-    "All participants have explicitly consented to live audio being sent to OpenAI and, after the session, AssemblyAI for speaker-separated transcription.",
+    "All participants have explicitly consented to live audio being sent to OpenAI and, after the session, to AssemblyAI for speaker timing and OpenAI for Bengali transcription.",
     key="phase2_live_transcription_consent",
 )
 
@@ -654,8 +655,8 @@ else:
         st.divider()
         st.markdown("### Speaker separation (after stopping)")
         st.caption(
-            "AssemblyAI will process the session audio and return anonymous speaker labels "
-            "(A, B, etc.) with timestamps. The audio is sent only after you click the button."
+            "AssemblyAI identifies speaker turns; OpenAI then transcribes the same audio in Bengali "
+            "and aligns the words to those turns. Both services receive the audio only after you click the button."
         )
 
         assemblyai_key = st.secrets.get("ASSEMBLYAI_API_KEY")
@@ -736,7 +737,7 @@ else:
                                 "This session exceeds the current 25 MB processing limit. "
                                 "Please test with a shorter session."
                             )
-                        with st.spinner("AssemblyAI is identifying speakers and transcribing…"):
+                        with st.spinner("Separating speakers and transcribing Bengali speech…"):
                             segments, labelled_text = assemblyai_speaker_transcription(
                                 wav_bytes,
                                 assemblyai_key,
