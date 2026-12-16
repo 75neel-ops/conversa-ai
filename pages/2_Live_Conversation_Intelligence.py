@@ -133,26 +133,33 @@ class LiveTranscriptionProcessor(AudioProcessorBase):
                         elif event.type == "conversation.item.input_audio_transcription.completed":
                             transcript = (event.transcript or "").strip()
                             if transcript:
-                                # If Bengali script appears, convert only the script to
-                                # Roman letters while preserving English words and meaning.
-                                if any("\u0980" <= ch <= "\u09ff" for ch in transcript):
-                                    try:
-                                        converted = await client.responses.create(
-                                            model="gpt-4.1-mini",
-                                            instructions=(
-                                                "Convert Bengali-script portions into natural "
-                                                "Bengali written with English/Roman letters "
-                                                "(Banglish). Do not translate. Preserve all "
-                                                "English words, wording, meaning, repetitions, "
-                                                "and speaker-neutral content. Output only text."
-                                            ),
-                                            input=transcript,
-                                            store=False,
-                                        )
-                                        transcript = (converted.output_text or transcript).strip()
-                                    except Exception:
-                                        # Keep the original transcript if conversion fails.
-                                        pass
+                                # Normalize likely Banglish spelling/recognition errors while
+                                # preserving mixed English-Bengali speech and meaning.
+                                try:
+                                    normalized = await client.responses.create(
+                                        model="gpt-4.1-mini",
+                                        instructions=(
+                                            "You are a careful English-Banglish transcript "
+                                            "proofreader for spoken Kolkata Bengali mixed with "
+                                            "English. Return the transcript in English plus "
+                                            "Banglish (Bengali written in Roman letters), never "
+                                            "Bengali script. Correct only clear speech-recognition "
+                                            "and spelling errors using sentence context. Keep "
+                                            "English words and names in English. Do not translate, "
+                                            "summarize, formalize, or rewrite the speaker's wording. "
+                                            "Preserve repetitions and grammar as spoken. Banglish "
+                                            "spelling varies: prefer simple, readable, consistent "
+                                            "Roman spelling. Do not guess missing words or invent "
+                                            "content; mark genuinely unclear words as [unclear]. "
+                                            "Output only the corrected transcript."
+                                        ),
+                                        input=transcript,
+                                        store=False,
+                                    )
+                                    transcript = (normalized.output_text or transcript).strip()
+                                except Exception:
+                                    # Keep the raw ASR result if proofreading is unavailable.
+                                    pass
                                 with self.lock:
                                     self.completed_turns.append(transcript)
                                     self.partial_text = ""
@@ -256,8 +263,9 @@ else:
 
         st.markdown("### Live transcript")
         st.caption(
-            "Completed speech turns appear below. Partial text may be revised by the "
-            "transcription service. Nothing is saved after the stream ends."
+            "Completed speech turns receive an AI-assisted Banglish spelling check. "
+            "Roman spellings vary and corrections can still be wrong, so review important "
+            "clinical wording against the original speech. Nothing is saved after the stream ends."
         )
 
         @st.fragment(run_every="1s")
