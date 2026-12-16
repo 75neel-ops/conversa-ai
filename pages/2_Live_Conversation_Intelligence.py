@@ -145,19 +145,25 @@ class LiveTranscriptionProcessor(AudioProcessorBase):
                             if transcript:
                                 # Recognise Bengali in Bengali script first; then transliterate
                                 # only Bengali-script text into Roman Banglish.
-                                if any(0x0980 <= ord(ch) <= 0x09FF for ch in transcript):
+                                if any(
+                                    0x0980 <= ord(ch) <= 0x09FF
+                                    or 0x0900 <= ord(ch) <= 0x097F
+                                    for ch in transcript
+                                ):
                                     try:
                                         converted = await client.responses.create(
                                             model="gpt-4.1-mini",
                                             instructions=(
-                                                "Convert only Bengali-script text into natural, "
-                                                "readable Kolkata Banglish (Bengali written in "
-                                                "English/Roman letters). Preserve all English "
-                                                "words, names, numbers, punctuation, word order, "
-                                                "repetitions, and the speaker's exact meaning. "
-                                                "Do not translate Bengali into English. Do not "
-                                                "summarize, rewrite, embellish, or guess unclear "
-                                                "words. Output only the mixed English-Banglish text."
+                                                "Output the transcript in Roman letters. Preserve existing "
+                                                "English and Roman Banglish unchanged. Transliterate Bengali "
+                                                "script into readable Kolkata Banglish. If the text is in "
+                                                "Devanagari, treat it as a possibly incorrect-script phonetic "
+                                                "rendering of the Bengali speech: write the closest Bengali "
+                                                "pronunciation in Roman Banglish, not Hindi translation. "
+                                                "Do not translate, summarize, rewrite, embellish, or invent "
+                                                "missing words. Preserve names, numbers, word order, and "
+                                                "repetitions. If a word is unclear, mark it [unclear] rather "
+                                                "than guessing. Output only the Roman-letter transcript."
                                             ),
                                             input=transcript,
                                             store=False,
@@ -336,16 +342,24 @@ def assemblyai_speaker_transcription(wav_bytes, assemblyai_key, openai_key):
         f"[Speaker {s['speaker']}] [{s['start']:.1f}s–{s['end']:.1f}s]: {s['text']}"
         for s in segments
     )
-    if any(0x0980 <= ord(ch) <= 0x09FF for ch in transcript_text):
+    if any(
+        0x0980 <= ord(ch) <= 0x09FF
+        or 0x0900 <= ord(ch) <= 0x097F
+        for ch in transcript_text
+    ):
         client = OpenAI(api_key=openai_key, timeout=60.0, max_retries=1)
         converted = client.responses.create(
             model="gpt-4.1-mini",
             instructions=(
-                "Convert only Bengali-script text into readable Kolkata Banglish "
-                "(Bengali written in English/Roman letters). Preserve all English words, "
-                "speaker labels, timestamps, numbers, punctuation, line order, repetitions, "
-                "and meaning. Do not translate, summarize, rewrite, or guess unclear words. "
-                "Output only the converted transcript."
+                "Return the entire speaker-labelled transcript using Roman letters. "
+                "Keep existing English and Roman Banglish unchanged. Transliterate Bengali "
+                "script into readable Kolkata Banglish. If a segment is in Devanagari, treat "
+                "it as a possibly incorrect-script phonetic rendering of the Bengali speech "
+                "and write the closest Bengali pronunciation in Roman Banglish; do NOT "
+                "translate it into Hindi. Preserve every speaker label, timestamp, line order, "
+                "number, and repetition exactly. Do not summarize, rewrite, or invent missing "
+                "words. Mark genuinely unclear words as [unclear]. Output only the converted "
+                "transcript."
             ),
             input=transcript_text,
             store=False,
