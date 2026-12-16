@@ -282,7 +282,7 @@ def assemblyai_speaker_transcription(wav_bytes, assemblyai_key, openai_key):
             "speaker_labels": True,
             "speakers_expected": 2,
             "speech_models": ["assemblyai-stt-3-7", "universal-2"],
-            "language_detection": True,
+            "language_code": "bn",
         },
         timeout=60,
     )
