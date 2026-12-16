@@ -9,6 +9,7 @@ Raw frames/audio are processed in memory and are not written to disk or a databa
 
 import threading
 import time
+from pathlib import Path
 
 import av
 import cv2
@@ -79,15 +80,39 @@ class PatientVideoProcessor(VideoProcessorBase):
         self.face_count = 0
         self.frames_processed = 0
         self.last_frame_time = None
-        self.detector = cv2.CascadeClassifier(
-            cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        # Locate the Haar-cascade file safely across OpenCV wheel layouts.
+        self.detector = None
+        cascade_name = "haarcascade_frontalface_default.xml"
+        cascade_paths = []
+        try:
+            cascade_paths.append(
+                Path(cv2.data.haarcascades) / cascade_name
+            )
+        except AttributeError:
+            pass
+        cascade_paths.append(
+            Path(cv2.__file__).resolve().parent / "data" / cascade_name
         )
+        for cascade_path in cascade_paths:
+            try:
+                if cascade_path.is_file():
+                    detector = cv2.CascadeClassifier(str(cascade_path))
+                    if not detector.empty():
+                        self.detector = detector
+                        break
+            except Exception:
+                # Keep the live camera usable even if face detection is unavailable.
+                self.detector = None
 
     def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
         image = frame.to_ndarray(format="bgr24")
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        faces = self.detector.detectMultiScale(
-            gray, scaleFactor=1.1, minNeighbors=5, minSize=(48, 48)
+        faces = (
+            self.detector.detectMultiScale(
+                gray, scaleFactor=1.1, minNeighbors=5, minSize=(48, 48)
+            )
+            if self.detector is not None
+            else ()
         )
         for (x, y, w, h) in faces:
             cv2.rectangle(image, (x, y), (x + w, y + h), (70, 170, 255), 2)
@@ -145,6 +170,9 @@ else:
         },
         video_processor_factory=PatientVideoProcessor,
         audio_processor_factory=RoomAudioProcessor,
+        rtc_configuration={
+            "iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]
+        },
         async_processing=True,
     )
 
@@ -168,12 +196,19 @@ else:
                 with video_processor.lock:
                     faces = video_processor.face_count
                     frames = video_processor.frames_processed
-                st.metric("Faces detected in latest frame", faces)
-                st.caption(f"Frames processed this session: {frames}")
-                st.caption(
-                    "Face detection is approximate and does not identify the person "
-                    "or infer their mental state."
-                )
+                if video_processor.detector is None:
+                    st.metric("Camera analysis", "Detector unavailable")
+                    st.caption(
+                        "The live camera may still work, but the OpenCV face-detection "
+                        "model could not be loaded. No face count is being reported."
+                    )
+                else:
+                    st.metric("Faces detected in latest frame", faces)
+                    st.caption(f"Frames processed this session: {frames}")
+                    st.caption(
+                        "Face detection is approximate and does not identify the person "
+                        "or infer their mental state."
+                    )
             else:
                 st.metric("Camera analysis", "Starting…")
 
