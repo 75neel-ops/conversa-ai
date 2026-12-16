@@ -3,6 +3,6 @@ openai
 requests
 reportlab
 streamlit-webrtc
-opencv-python-headless
+opencv-python-headless>=4.10,<5
 av
 numpy
