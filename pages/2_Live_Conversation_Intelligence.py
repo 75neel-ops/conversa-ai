@@ -54,8 +54,9 @@ with st.expander("Privacy and consent", expanded=True):
         - Live audio is sent from the browser to this Streamlit server and then to
           OpenAI for live transcription.
         - After you stop the session, the temporary in-memory audio buffer can be sent to
-          AssemblyAI for speaker-separated Bengali transcription. The audio buffer is
-          cleared after processing; it is not written to a local file or database.
+          AssemblyAI for speaker-separated Bengali transcription. It is not written to a
+          local file or database; it remains in this browser session until processing
+          succeeds or you clear the session.
         - OpenAI and AssemblyAI provider retention policies apply to data sent to them.
         - Stop the stream immediately if either participant withdraws consent.
         - Do not enter names or other identifying details.
@@ -392,8 +393,9 @@ else:
         st.markdown("### Live transcript")
         st.caption(
             "Bengali is first recognised in Bengali script, then transliterated into Roman "
-            "Banglish. English words remain in English. Review important wording against "
-            "the original speech. Nothing is saved after the stream ends."
+            "Banglish. English words remain in English. The app keeps a temporary "
+            "in-memory copy until speaker separation is completed or the session is cleared. "
+            "Provider retention policies apply."
         )
 
         # Temporary per-browser-session buffer. It is cleared after diarization.
