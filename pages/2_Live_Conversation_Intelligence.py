@@ -109,10 +109,12 @@ class LiveTranscriptionProcessor(AudioProcessorBase):
                                     "languages": ["en", "bn"],
                                     "delay": "low",
                                     "prompt": (
-                                        "A two-person clinical conversation may switch "
-                                        "between English and Bengali. Transcribe faithfully. "
-                                        "Prefer English/Roman letters for Bengali words "
-                                        "(Banglish), preserve English words, and do not translate."
+                                        "A two-person conversation may switch between English "
+                                        "and Bengali. Transcribe faithfully in each language's "
+                                        "original script: Bengali speech in Bengali script and "
+                                        "English speech in English script. Preserve code-switching, "
+                                        "names, repetitions, and wording. Do not transliterate "
+                                        "Bengali into Roman letters and do not translate."
                                     ),
                                 },
                                 "turn_detection": None,
@@ -133,33 +135,29 @@ class LiveTranscriptionProcessor(AudioProcessorBase):
                         elif event.type == "conversation.item.input_audio_transcription.completed":
                             transcript = (event.transcript or "").strip()
                             if transcript:
-                                # Normalize likely Banglish spelling/recognition errors while
-                                # preserving mixed English-Bengali speech and meaning.
-                                try:
-                                    normalized = await client.responses.create(
-                                        model="gpt-4.1-mini",
-                                        instructions=(
-                                            "You are a careful English-Banglish transcript "
-                                            "proofreader for spoken Kolkata Bengali mixed with "
-                                            "English. Return the transcript in English plus "
-                                            "Banglish (Bengali written in Roman letters), never "
-                                            "Bengali script. Correct only clear speech-recognition "
-                                            "and spelling errors using sentence context. Keep "
-                                            "English words and names in English. Do not translate, "
-                                            "summarize, formalize, or rewrite the speaker's wording. "
-                                            "Preserve repetitions and grammar as spoken. Banglish "
-                                            "spelling varies: prefer simple, readable, consistent "
-                                            "Roman spelling. Do not guess missing words or invent "
-                                            "content; mark genuinely unclear words as [unclear]. "
-                                            "Output only the corrected transcript."
-                                        ),
-                                        input=transcript,
-                                        store=False,
-                                    )
-                                    transcript = (normalized.output_text or transcript).strip()
-                                except Exception:
-                                    # Keep the raw ASR result if proofreading is unavailable.
-                                    pass
+                                # Recognise Bengali in Bengali script first; then transliterate
+                                # only Bengali-script text into Roman Banglish.
+                                if any("\\u0980" <= ch <= "\\u09ff" for ch in transcript):
+                                    try:
+                                        converted = await client.responses.create(
+                                            model="gpt-4.1-mini",
+                                            instructions=(
+                                                "Convert only Bengali-script text into natural, "
+                                                "readable Kolkata Banglish (Bengali written in "
+                                                "English/Roman letters). Preserve all English "
+                                                "words, names, numbers, punctuation, word order, "
+                                                "repetitions, and the speaker's exact meaning. "
+                                                "Do not translate Bengali into English. Do not "
+                                                "summarize, rewrite, embellish, or guess unclear "
+                                                "words. Output only the mixed English-Banglish text."
+                                            ),
+                                            input=transcript,
+                                            store=False,
+                                        )
+                                        transcript = (converted.output_text or transcript).strip()
+                                    except Exception:
+                                        # Retain the Bengali-script recognition if conversion fails.
+                                        pass
                                 with self.lock:
                                     self.completed_turns.append(transcript)
                                     self.partial_text = ""
@@ -263,9 +261,9 @@ else:
 
         st.markdown("### Live transcript")
         st.caption(
-            "Completed speech turns receive an AI-assisted Banglish spelling check. "
-            "Roman spellings vary and corrections can still be wrong, so review important "
-            "clinical wording against the original speech. Nothing is saved after the stream ends."
+            "Bengali is first recognised in Bengali script, then transliterated into Roman "
+            "Banglish. English words remain in English. Review important wording against "
+            "the original speech. Nothing is saved after the stream ends."
         )
 
         @st.fragment(run_every="1s")
