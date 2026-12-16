@@ -336,14 +336,14 @@ def assemblyai_speaker_transcription(wav_bytes, assemblyai_key, openai_key):
     if not diarized_segments:
         raise RuntimeError("AssemblyAI completed, but no speaker-labelled speech was returned.")
 
-    # Use OpenAI's Bengali-constrained audio transcription for words.
+    # Use OpenAI audio transcription with a Bengali-specific prompt. The API rejected
+    # the explicit 'bn' language parameter, so allow model language detection instead.
     # AssemblyAI remains the source of speaker labels and turn boundaries.
     client = OpenAI(api_key=openai_key, timeout=120.0, max_retries=1)
     audio_file = ("conversa_session.wav", io.BytesIO(wav_bytes), "audio/wav")
     transcription = client.audio.transcriptions.create(
         model="whisper-1",
         file=audio_file,
-        language="bn",
         response_format="verbose_json",
         timestamp_granularities=["segment"],
         prompt=(
