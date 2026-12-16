@@ -14,7 +14,7 @@ import av
 import cv2
 import numpy as np
 import streamlit as st
-from streamlit_webrtc import WebRtcMode, webrtc_streamer
+from streamlit_webrtc import (\n    AudioProcessorBase,\n    VideoProcessorBase,\n    WebRtcMode,\n    webrtc_streamer,\n)
 
 
 st.set_page_config(
@@ -66,7 +66,7 @@ consent = st.checkbox(
     key="clinical_observation_consent",
 )
 
-class PatientVideoProcessor:
+class PatientVideoProcessor(VideoProcessorBase):
     """Transient face-presence detection only; no identity or expression analysis."""
 
     def __init__(self):
@@ -95,7 +95,7 @@ class PatientVideoProcessor:
         return av.VideoFrame.from_ndarray(image, format="bgr24")
 
 
-class RoomAudioProcessor:
+class RoomAudioProcessor(AudioProcessorBase):
     """Computes short-lived audio energy statistics; does not retain audio samples."""
 
     def __init__(self):
