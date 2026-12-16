@@ -280,8 +280,9 @@ def assemblyai_speaker_transcription(wav_bytes, assemblyai_key, openai_key):
         json={
             "audio_url": upload_url,
             "speaker_labels": True,
-            "speech_models": ["universal-2"],
-            "language_code": "bn",
+            "speakers_expected": 2,
+            "speech_models": ["assemblyai-stt-3-7", "universal-2"],
+            "language_detection": True,
         },
         timeout=60,
     )
@@ -578,6 +579,17 @@ else:
             st.info("Stop the microphone first. Then you can run speaker separation.")
         elif st.session_state["phase2_speaker_transcript"]:
             st.success("Speaker-separated transcript is ready.")
+            detected_speakers = {
+                segment.get("speaker")
+                for segment in st.session_state["phase2_speaker_segments"]
+                if segment.get("speaker")
+            }
+            if len(detected_speakers) < 2:
+                st.warning(
+                    "Only one speaker label was returned. Speaker separation is not confirmed. "
+                    "Check that both people are clearly audible, then try a new recording with "
+                    "the microphone placed between them and limited background noise."
+                )
             for segment in st.session_state["phase2_speaker_segments"]:
                 label = f"Person {segment['speaker']}"
                 st.markdown(
