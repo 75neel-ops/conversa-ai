@@ -14,7 +14,12 @@ import av
 import cv2
 import numpy as np
 import streamlit as st
-from streamlit_webrtc import (\n    AudioProcessorBase,\n    VideoProcessorBase,\n    WebRtcMode,\n    webrtc_streamer,\n)
+from streamlit_webrtc import (
+    AudioProcessorBase,
+    VideoProcessorBase,
+    WebRtcMode,
+    webrtc_streamer,
+)
 
 
 st.set_page_config(
