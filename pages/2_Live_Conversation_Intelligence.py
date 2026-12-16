@@ -66,6 +66,7 @@ class LiveTranscriptionProcessor(AudioProcessorBase):
         self.lock = threading.Lock()
         self.status = "Connecting to OpenAI…"
         self.error = ""
+        self.transliteration_warning = ""
         self.partial_text = ""
         self.completed_turns = []
         self.frames_processed = 0
@@ -137,7 +138,7 @@ class LiveTranscriptionProcessor(AudioProcessorBase):
                             if transcript:
                                 # Recognise Bengali in Bengali script first; then transliterate
                                 # only Bengali-script text into Roman Banglish.
-                                if any("\\u0980" <= ch <= "\\u09ff" for ch in transcript):
+                                if any(0x0980 <= ord(ch) <= 0x09FF for ch in transcript):
                                     try:
                                         converted = await client.responses.create(
                                             model="gpt-4.1-mini",
@@ -155,9 +156,13 @@ class LiveTranscriptionProcessor(AudioProcessorBase):
                                             store=False,
                                         )
                                         transcript = (converted.output_text or transcript).strip()
-                                    except Exception:
-                                        # Retain the Bengali-script recognition if conversion fails.
-                                        pass
+                                    except Exception as exc:
+                                        # Retain the Bengali-script recognition if conversion fails,
+                                        # and surface a non-sensitive diagnostic to the UI.
+                                        with self.lock:
+                                            self.transliteration_warning = (
+                                                f"Banglish conversion unavailable: {type(exc).__name__}: {exc}"
+                                            )
                                 with self.lock:
                                     self.completed_turns.append(transcript)
                                     self.partial_text = ""
@@ -276,6 +281,7 @@ else:
             with processor.lock:
                 status = processor.status
                 error = processor.error
+                transliteration_warning = processor.transliteration_warning
                 partial = processor.partial_text
                 turns = list(processor.completed_turns)
                 frames = processor.frames_processed
@@ -283,6 +289,8 @@ else:
             st.caption(f"Status: {status} · Audio frames received: {frames}")
             if error:
                 st.error(error)
+            if transliteration_warning:
+                st.warning(transliteration_warning)
             if partial:
                 st.markdown("**Currently transcribing:**")
                 st.write(partial)
