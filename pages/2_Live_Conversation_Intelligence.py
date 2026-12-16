@@ -1,0 +1,307 @@
+"""Phase 2A: consent-based live conversation transcription.
+
+Audio is streamed transiently through the Streamlit server to OpenAI Realtime.
+No audio or transcript is written to disk, a database, or session history.
+This prototype does not identify speakers or make clinical/psychological inferences.
+"""
+
+import asyncio
+import base64
+import threading
+import time
+
+import av
+import numpy as np
+import streamlit as st
+from openai import AsyncOpenAI
+from streamlit_webrtc import AudioProcessorBase, WebRtcMode, webrtc_streamer
+
+
+st.set_page_config(
+    page_title="Live Conversation Intelligence | Conversa AI",
+    page_icon="🧠",
+    layout="wide",
+)
+
+st.markdown(
+    """
+    <style>
+    .stApp { background: #090e1b; color: #edf3ff; }
+    h1,h2,h3,p,label { color: #edf3ff; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.title("🧠 Conversa AI")
+st.subheader("Phase 2A · Live Conversation Intelligence")
+st.caption("Live English / Bengali conversation transcription · Roman-letter preference")
+
+st.warning(
+    "Clinical support prototype only. Transcription can contain errors. It does not "
+    "diagnose, infer emotions or intentions, assess risk, or replace the psychologist."
+)
+
+with st.expander("Privacy and consent", expanded=True):
+    st.markdown(
+        """
+        - Both the patient and psychologist must separately give informed, voluntary
+          consent before the microphone is activated.
+        - Live audio is sent from the browser to this Streamlit server and then to
+          OpenAI for transcription.
+        - This page does not save audio or transcript text to files, a database, or
+          persistent session history. The live display is held temporarily in memory.
+        - Stop the stream immediately if either participant withdraws consent.
+        - Do not enter names or other identifying details.
+        - Speaker identities are **not** determined in this first live-transcription
+          stage. Do not assume a transcript segment belongs to either participant.
+        """
+    )
+
+
+class LiveTranscriptionProcessor(AudioProcessorBase):
+    """Forward 24 kHz mono PCM to an OpenAI Realtime transcription session."""
+
+    def __init__(self, api_key: str):
+        self.lock = threading.Lock()
+        self.status = "Connecting to OpenAI…"
+        self.error = ""
+        self.partial_text = ""
+        self.completed_turns = []
+        self.frames_processed = 0
+        self._speech_active = False
+        self._silence_seconds = 0.0
+        self._speech_seconds = 0.0
+        self._last_send = 0.0
+        self._resampler = av.AudioResampler(format="s16", layout="mono", rate=24000)
+
+        self._loop = asyncio.new_event_loop()
+        self._queue = None
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+        self._thread.start()
+        self._startup = asyncio.run_coroutine_threadsafe(
+            self._session_runner(api_key), self._loop
+        )
+        if not self._ready.wait(timeout=20):
+            self.error = "OpenAI transcription session did not become ready within 20 seconds."
+            self.status = "Connection timeout"
+
+    def _run_loop(self):
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_forever()
+
+    async def _session_runner(self, api_key: str):
+        client = AsyncOpenAI(api_key=api_key, timeout=30.0, max_retries=0)
+        try:
+            async with client.realtime.connect(
+                extra_query={"intent": "transcription"}
+            ) as connection:
+                self._queue = asyncio.Queue(maxsize=120)
+                await connection.session.update(
+                    session={
+                        "type": "transcription",
+                        "audio": {
+                            "input": {
+                                "format": {"type": "audio/pcm", "rate": 24000},
+                                "transcription": {
+                                    "model": "gpt-live-transcribe",
+                                    "languages": ["en", "bn"],
+                                    "delay": "low",
+                                    "prompt": (
+                                        "A two-person clinical conversation may switch "
+                                        "between English and Bengali. Transcribe faithfully. "
+                                        "Prefer English/Roman letters for Bengali words "
+                                        "(Banglish), preserve English words, and do not translate."
+                                    ),
+                                },
+                                "turn_detection": None,
+                            }
+                        },
+                    }
+                )
+                sender = asyncio.create_task(self._send_audio(connection))
+                try:
+                    async for event in connection:
+                        if event.type == "session.updated":
+                            with self.lock:
+                                self.status = "Connected · listening"
+                            self._ready.set()
+                        elif event.type == "conversation.item.input_audio_transcription.delta":
+                            with self.lock:
+                                self.partial_text += event.delta or ""
+                        elif event.type == "conversation.item.input_audio_transcription.completed":
+                            transcript = (event.transcript or "").strip()
+                            if transcript:
+                                # If Bengali script appears, convert only the script to
+                                # Roman letters while preserving English words and meaning.
+                                if any("\u0980" <= ch <= "\u09ff" for ch in transcript):
+                                    try:
+                                        converted = await client.responses.create(
+                                            model="gpt-4.1-mini",
+                                            instructions=(
+                                                "Convert Bengali-script portions into natural "
+                                                "Bengali written with English/Roman letters "
+                                                "(Banglish). Do not translate. Preserve all "
+                                                "English words, wording, meaning, repetitions, "
+                                                "and speaker-neutral content. Output only text."
+                                            ),
+                                            input=transcript,
+                                            store=False,
+                                        )
+                                        transcript = (converted.output_text or transcript).strip()
+                                    except Exception:
+                                        # Keep the original transcript if conversion fails.
+                                        pass
+                                with self.lock:
+                                    self.completed_turns.append(transcript)
+                                    self.partial_text = ""
+                        elif event.type == "error":
+                            detail = getattr(event, "error", None)
+                            with self.lock:
+                                self.error = str(detail or "OpenAI Realtime API error")
+                                self.status = "Transcription error"
+                finally:
+                    sender.cancel()
+                    await asyncio.gather(sender, return_exceptions=True)
+        except Exception as exc:
+            with self.lock:
+                self.error = f"{type(exc).__name__}: {exc}"
+                self.status = "Connection failed"
+            self._ready.set()
+        finally:
+            await client.close()
+
+    async def _send_audio(self, connection):
+        while True:
+            item = await self._queue.get()
+            if item is None:
+                await connection.input_audio_buffer.commit()
+            else:
+                await connection.input_audio_buffer.append(
+                    audio=base64.b64encode(item).decode("ascii")
+                )
+
+    def _queue_item(self, item):
+        if self._queue is not None:
+            try:
+                self._queue.put_nowait(item)
+            except asyncio.QueueFull:
+                with self.lock:
+                    self.error = "Audio queue is full. Please stop and restart the session."
+                    self.status = "Audio processing overloaded"
+
+    def recv(self, frame: av.AudioFrame) -> av.AudioFrame:
+        try:
+            output_frames = self._resampler.resample(frame)
+            for output in output_frames:
+                pcm = output.to_ndarray().astype("<i2", copy=False).tobytes()
+                if not pcm:
+                    continue
+
+                samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+                rms = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+                duration = len(samples) / 24000.0
+
+                if self._queue is not None and not self.error:
+                    self._loop.call_soon_threadsafe(self._queue_item, pcm)
+
+                if rms >= 0.008:
+                    self._speech_active = True
+                    self._speech_seconds += duration
+                    self._silence_seconds = 0.0
+                elif self._speech_active:
+                    self._silence_seconds += duration
+                    if self._silence_seconds >= 0.75:
+                        if self._speech_seconds >= 0.25 and self._queue is not None:
+                            self._loop.call_soon_threadsafe(self._queue_item, None)
+                        self._speech_active = False
+                        self._silence_seconds = 0.0
+                        self._speech_seconds = 0.0
+
+                self.frames_processed += 1
+        except Exception as exc:
+            with self.lock:
+                self.error = f"Audio processing error: {type(exc).__name__}: {exc}"
+                self.status = "Audio processing error"
+        return frame
+
+
+consent = st.checkbox(
+    "Both participants have explicitly consented to live audio being sent to OpenAI for transcription.",
+    key="phase2_live_transcription_consent",
+)
+
+if not consent:
+    st.info("The microphone will remain off until both participants consent.")
+else:
+    api_key = st.secrets.get("OPENAI_API_KEY")
+    if not api_key:
+        st.error("OPENAI_API_KEY is missing from Streamlit Secrets.")
+    else:
+        st.info(
+            "Use the shared-room microphone so both people can be heard. "
+            "For this first stage, the transcript is not assigned to a specific speaker."
+        )
+        ctx = webrtc_streamer(
+            key="conversa-live-transcription-phase2a",
+            mode=WebRtcMode.SENDONLY,
+            media_stream_constraints={"audio": True, "video": False},
+            audio_processor_factory=lambda: LiveTranscriptionProcessor(api_key),
+            rtc_configuration={
+                "iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]
+            },
+            async_processing=True,
+        )
+
+        st.markdown("### Live transcript")
+        st.caption(
+            "Completed speech turns appear below. Partial text may be revised by the "
+            "transcription service. Nothing is saved after the stream ends."
+        )
+
+        @st.fragment(run_every="1s")
+        def show_live_transcript():
+            processor = ctx.audio_processor
+            if not ctx.state.playing or processor is None:
+                st.info("Start the microphone stream using the control above.")
+                return
+
+            with processor.lock:
+                status = processor.status
+                error = processor.error
+                partial = processor.partial_text
+                turns = list(processor.completed_turns)
+                frames = processor.frames_processed
+
+            st.caption(f"Status: {status} · Audio frames received: {frames}")
+            if error:
+                st.error(error)
+            if partial:
+                st.markdown("**Currently transcribing:**")
+                st.write(partial)
+            if turns:
+                st.markdown("#### Completed transcript")
+                for index, turn in enumerate(turns, 1):
+                    st.markdown(f"**Turn {index}**")
+                    st.write(turn)
+            elif not partial and not error:
+                st.info("Waiting for speech…")
+
+        show_live_transcript()
+
+st.divider()
+st.markdown("### What this stage does")
+st.markdown(
+    """
+    - Transcribes live audio using OpenAI Realtime transcription.
+    - Accepts English and Bengali as expected input languages, with a Roman-letter
+      preference for Bengali speech where the model supports it.
+    - Holds transcript text in temporary memory only.
+    - Does not yet separate the psychologist's voice from the patient's voice.
+    - Does not infer emotion, intention, diagnosis, personality, or risk.
+    """
+)
+st.caption(
+    "Phase 2A · Live transcription prototype · CONVERSA AI · BUILT & OWNED BY NILANJANC"
+)
