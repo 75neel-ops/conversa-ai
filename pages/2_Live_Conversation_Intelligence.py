@@ -39,18 +39,18 @@ st.markdown(
 
 st.title("🧠 Conversa AI")
 st.subheader("Phase 2A + 2B + 3 · Conversation Intelligence")
-st.caption("Live English / Bengali conversation transcription · Roman-letter preference")
+st.caption("Live English / Bengali conversation transcription · General human-behaviour review")
 
 st.warning(
-    "Clinical support prototype only. Transcription can contain errors. It does not "
-    "diagnose, infer emotions or intentions, assess risk, or replace the psychologist."
+    "General conversation-analysis support only. Transcription can contain errors. "
+    "Reports describe observable communication and expressed themes; they cannot establish "
+    "a person’s hidden mental state, diagnose conditions, or determine whether someone is lying."
 )
 
 with st.expander("Privacy and consent", expanded=True):
     st.markdown(
         """
-        - Both the patient and psychologist must separately give informed, voluntary
-          consent before the microphone is activated.
+        - Every participant must give informed, voluntary consent before the microphone is activated.
         - Live audio is sent from the browser to this Streamlit server and then to
           OpenAI for live transcription.
         - After you stop the session, the temporary in-memory audio buffer can be sent to
@@ -58,10 +58,9 @@ with st.expander("Privacy and consent", expanded=True):
           local file or database; it remains in this browser session until processing
           succeeds or you clear the session.
         - OpenAI and AssemblyAI provider retention policies apply to data sent to them.
-        - Stop the stream immediately if either participant withdraws consent.
+        - Stop the stream immediately if any participant withdraws consent.
         - Do not enter names or other identifying details.
-        - AssemblyAI returns anonymous voice labels (A, B, etc.) after the session.
-          The psychologist must confirm which label belongs to which role.
+        - AssemblyAI returns anonymous voice labels (A, B, etc.) after the session. These labels identify audio turns, not a person’s identity.
         """
     )
 
@@ -362,19 +361,13 @@ def assemblyai_speaker_transcription(wav_bytes, assemblyai_key, openai_key):
 
 
 
-def generate_post_session_report(segments, role_a, openai_key):
-    """Create an evidence-led review from the temporary speaker-labelled transcript."""
-    role_b = "Patient" if role_a == "Psychologist" else "Psychologist"
+def generate_post_session_report(segments, openai_key):
+    """Create a general, evidence-led human-behaviour review from the transcript."""
     transcript_lines = []
     long_gaps = []
     previous_end = None
     for segment in segments:
-        speaker = segment.get("speaker", "?")
-        role = (
-            role_a if speaker == "A" and role_a != "Not confirmed"
-            else role_b if speaker == "B" and role_a != "Not confirmed"
-            else f"Speaker {speaker}"
-        )
+        speaker = f"Person {segment.get('speaker', '?')}"
         start = float(segment.get("start", 0))
         end = float(segment.get("end", 0))
         if previous_end is not None:
@@ -384,33 +377,41 @@ def generate_post_session_report(segments, role_a, openai_key):
                     f"{previous_end:.1f}s–{start:.1f}s ({gap:.1f} seconds between detected speech segments)"
                 )
         transcript_lines.append(
-            f"[{start:.1f}s–{end:.1f}s] [{role}] {segment.get('text', '')}"
+            f"[{start:.1f}s–{end:.1f}s] [{speaker}] {segment.get('text', '')}"
         )
         previous_end = max(previous_end or 0, end)
 
     gaps_text = "\n".join(f"- {item}" for item in long_gaps) if long_gaps else "- No speech gap of 2.5 seconds or longer was measured between returned segments."
     prompt = (
-        "Prepare a cautious post-session conversation review for a qualified psychologist. "
-        "This is decision support, not a diagnosis. Use only the transcript and measured "
-        "segment gaps supplied below. Do not infer hidden thoughts, intentions, truthfulness, "
-        "deception, personality, mental disorders, or emotions from voice, face, gaze, or body "
-        "language. Never label anyone a liar. A contradiction is only a point to clarify, "
-        "not evidence of deception. Describe emotional themes only when explicitly expressed "
-        "in the words, and quote the supporting words. Do not invent quotes, events, causes, "
-        "or timestamps. If evidence is insufficient, say so. Distinguish patient and "
-        "psychologist, and do not attribute a statement to the wrong person. For every "
-        "observation give a timestamp and a short exact quote where available. Treat long "
-        "gaps only as measured gaps between detected speech segments: they may reflect "
-        "thinking, turn-taking, silence, microphone/network effects, or transcription limits; "
-        "do not automatically call them hesitation or anxiety. Include these headings: "
-        "1. Brief conversation overview; 2. Patient's concerns and key themes; "
-        "3. Emotional themes explicitly expressed in words; 4. Pauses and conversational "
-        "patterns; 5. Statements that may need clarification or appear inconsistent "
-        "(compare exact statements and timestamps); 6. Strengths, resources, and protective "
-        "factors expressed; 7. Possible supportive approaches for the psychologist to consider; "
-        "8. Limitations and points requiring human review. Keep suggestions tentative, "
-        "non-directive, and grounded in this conversation. Do not make treatment or risk "
-        "decisions. If the transcript is too short or unclear, state that clearly.\n\n"
+        "Prepare a balanced, general human-behaviour and communication-pattern review "
+        "of this conversation. The people may be anyone; do not assume a clinical, "
+        "therapeutic, doctor, psychologist, or patient relationship. Refer to speakers "
+        "as Person A, Person B, etc. Analyse each person separately and their interaction. "
+        "Use only the supplied transcript and measured segment gaps. This is not a diagnosis "
+        "and cannot establish a person's complete or hidden mental state. Do not infer "
+        "mental disorders, personality types, hidden thoughts, intentions, truthfulness, "
+        "deception, or emotions from voice, face, gaze, or body language. Never label anyone "
+        "a liar. Identify only emotional content explicitly expressed in words, with exact "
+        "quotes. Describe possible communication and psychological patterns as tentative "
+        "hypotheses, give alternative explanations, and state confidence/limitations. "
+        "Do not infer stable traits from one short conversation. Do not invent quotes, "
+        "events, causes, or timestamps. If the transcript contains Bengali, Hindi, or any "
+        "other non-English script, do not translate it, guess its meaning, or provide a "
+        "speculative translation. Mark that passage as requiring transcription/language "
+        "verification and exclude its uncertain meaning from psychological interpretation. "
+        "Banglish and English text may be analysed as transcribed, but do not silently "
+        "correct unclear words. Treat long gaps only as measured gaps between detected "
+        "speech segments: they may reflect thinking, turn-taking, silence, microphone/"
+        "network effects, or transcription limits; do not automatically call them "
+        "hesitation, fear, or anxiety. Compare statements only when the wording is clear "
+        "and the timestamps support the comparison; inconsistency is not proof of lying. "
+        "Include these headings: 1. Conversation overview; 2. Person-by-person communication "
+        "patterns; 3. Expressed emotional themes and concerns; 4. Possible attitudes, values, "
+        "beliefs, and recurring themes (only where supported by clear words); "
+        "5. Pauses, turn-taking, and conversational dynamics; 6. Statements that may need "
+        "clarification; 7. Possible strengths and constructive approaches; "
+        "8. Alternative explanations, confidence, and limitations. Keep observations "
+        "specific, balanced, and timestamped. If evidence is insufficient, say so.\n\n"
         "MEASURED GAPS:\n" + gaps_text + "\n\n"
         "SPEAKER-LABELLED TRANSCRIPT:\n" + "\n".join(transcript_lines)
     )
@@ -418,9 +419,10 @@ def generate_post_session_report(segments, role_a, openai_key):
     response = client.responses.create(
         model="gpt-4.1-mini",
         instructions=(
-            "Write a clinically cautious, evidence-linked review in clear English. "
-            "Keep all quoted transcript excerpts exactly as supplied, including Banglish. "
-            "Do not translate or silently correct them. Use timestamps exactly as supplied."
+            "Write a balanced, evidence-linked report in clear English. Refer to speakers "
+            "only as Person A, Person B, etc. Preserve Banglish and English quotations "
+            "exactly as supplied. Never translate non-English-script text or speculate "
+            "about its meaning. Use timestamps exactly as supplied."
         ),
         input=prompt,
         store=False,
@@ -429,7 +431,7 @@ def generate_post_session_report(segments, role_a, openai_key):
 
 
 consent = st.checkbox(
-    "Both participants have explicitly consented to live audio being sent to OpenAI and, after the session, AssemblyAI for speaker-separated transcription.",
+    "All participants have explicitly consented to live audio being sent to OpenAI and, after the session, AssemblyAI for speaker-separated transcription.",
     key="phase2_live_transcription_consent",
 )
 
@@ -542,22 +544,8 @@ else:
             st.info("Stop the microphone first. Then you can run speaker separation.")
         elif st.session_state["phase2_speaker_transcript"]:
             st.success("Speaker-separated transcript is ready.")
-            role_a = st.selectbox(
-                "Speaker A is:",
-                ["Not confirmed", "Psychologist", "Patient"],
-                key="phase2_role_a",
-            )
-            role_b = "Patient" if role_a == "Psychologist" else (
-                "Psychologist" if role_a == "Patient" else "Not confirmed"
-            )
             for segment in st.session_state["phase2_speaker_segments"]:
-                label = f"Speaker {segment['speaker']}"
-                if role_a != "Not confirmed":
-                    label = (
-                        role_a if segment["speaker"] == "A"
-                        else role_b if segment["speaker"] == "B"
-                        else f"Speaker {segment['speaker']}"
-                    )
+                label = f"Person {segment['speaker']}"
                 st.markdown(
                     f"**{label}** · {segment['start']:.1f}s–{segment['end']:.1f}s"
                 )
@@ -566,15 +554,14 @@ else:
             st.divider()
             st.markdown("### Phase 3 · Post-session behaviour and conversation review")
             st.caption(
-                "Generate this only after the psychologist has reviewed the speaker labels. "
-                "The report is based on the transcript and timestamps—not facial or voice emotion detection."
+                "Generate this after checking the speaker labels and transcript. "
+                "It reviews all speakers as people, without assuming a patient or psychologist role."
             )
             if st.button("Generate post-session review", type="primary"):
                 try:
                     with st.spinner("Preparing an evidence-linked conversation review…"):
                         st.session_state["phase3_report"] = generate_post_session_report(
                             st.session_state["phase2_speaker_segments"],
-                            role_a,
                             st.secrets["OPENAI_API_KEY"],
                         )
                     st.session_state["phase3_report_error"] = ""
@@ -656,11 +643,11 @@ st.markdown(
       preference for Bengali speech where the model supports it.
     - Holds live audio temporarily in memory for optional post-session speaker separation.
     - Uses AssemblyAI to return anonymous speaker labels and timestamps after the session.
-    - Lets the psychologist manually confirm whether Speaker A or B is the patient.
-    - Generates an optional post-session, evidence-linked review from the speaker-labelled transcript.
+    - Separates speakers into anonymous Person A, Person B, etc. labels.
+    - Generates an optional post-session review of communication patterns and expressed psychological themes for all speakers.
     - Notes measured speech gaps and possible statement inconsistencies without treating them as proof of hesitation or deception.
-    - Describes emotional themes only when expressed in words; it does not infer emotions from face or voice.
-    - Does not diagnose or make clinical decisions.
+    - Does not assume a clinical relationship or infer hidden emotions from face or voice.
+    - Does not diagnose or claim to determine a person’s complete mental state.
     """
 )
 st.caption(
