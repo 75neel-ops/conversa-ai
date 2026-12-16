@@ -83,7 +83,9 @@ class PatientVideoProcessor(VideoProcessorBase):
         # Locate the Haar-cascade file safely across OpenCV wheel layouts.
         self.detector = None
         cascade_name = "haarcascade_frontalface_default.xml"
-        cascade_paths = []
+        cascade_paths = [
+            Path(__file__).resolve().parent / cascade_name,
+        ]
         try:
             cascade_paths.append(
                 Path(cv2.data.haarcascades) / cascade_name
