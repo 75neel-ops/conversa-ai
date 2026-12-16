@@ -7,13 +7,17 @@ This prototype does not identify speakers or make clinical/psychological inferen
 
 import asyncio
 import base64
+import io
 import threading
 import time
+import wave
+
+import requests
 
 import av
 import numpy as np
 import streamlit as st
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, OpenAI
 from streamlit_webrtc import AudioProcessorBase, WebRtcMode, webrtc_streamer
 
 
@@ -48,9 +52,11 @@ with st.expander("Privacy and consent", expanded=True):
         - Both the patient and psychologist must separately give informed, voluntary
           consent before the microphone is activated.
         - Live audio is sent from the browser to this Streamlit server and then to
-          OpenAI for transcription.
-        - This page does not save audio or transcript text to files, a database, or
-          persistent session history. The live display is held temporarily in memory.
+          OpenAI for live transcription.
+        - After you stop the session, the temporary in-memory audio buffer can be sent to
+          AssemblyAI for speaker-separated Bengali transcription. The audio buffer is
+          cleared after processing; it is not written to a local file or database.
+        - OpenAI and AssemblyAI provider retention policies apply to data sent to them.
         - Stop the stream immediately if either participant withdraws consent.
         - Do not enter names or other identifying details.
         - Speaker identities are **not** determined in this first live-transcription
@@ -69,6 +75,7 @@ class LiveTranscriptionProcessor(AudioProcessorBase):
         self.transliteration_warning = ""
         self.partial_text = ""
         self.completed_turns = []
+        self.audio_chunks = []
         self.frames_processed = 0
         self._speech_active = False
         self._silence_seconds = 0.0
@@ -213,6 +220,11 @@ class LiveTranscriptionProcessor(AudioProcessorBase):
                 rms = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
                 duration = len(samples) / 24000.0
 
+                # Keep a temporary in-memory copy for post-session AssemblyAI diarization.
+                # It is never written to disk and is cleared after processing.
+                with self.lock:
+                    self.audio_chunks.append(pcm)
+
                 if self._queue is not None and not self.error:
                     self._loop.call_soon_threadsafe(self._queue_item, pcm)
 
@@ -237,8 +249,113 @@ class LiveTranscriptionProcessor(AudioProcessorBase):
         return frame
 
 
+def make_wav_bytes(pcm_chunks, sample_rate=24000):
+    """Build a WAV in memory; no temporary file is created."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(b"".join(pcm_chunks))
+    return buffer.getvalue()
+
+
+def assemblyai_speaker_transcription(wav_bytes, assemblyai_key, openai_key):
+    """Use the app's existing Bengali-capable AssemblyAI batch diarization workflow."""
+    headers = {"authorization": assemblyai_key}
+    upload = requests.post(
+        "https://api.assemblyai.com/v2/upload",
+        headers={**headers, "content-type": "application/octet-stream"},
+        data=wav_bytes,
+        timeout=180,
+    )
+    upload.raise_for_status()
+    upload_url = upload.json().get("upload_url")
+    if not upload_url:
+        raise RuntimeError("AssemblyAI did not return an audio upload URL.")
+
+    job_response = requests.post(
+        "https://api.assemblyai.com/v2/transcript",
+        headers={**headers, "content-type": "application/json"},
+        json={
+            "audio_url": upload_url,
+            "speaker_labels": True,
+            "speech_models": ["universal-2"],
+            "language_code": "bn",
+        },
+        timeout=60,
+    )
+    job_response.raise_for_status()
+    transcript_id = job_response.json().get("id")
+    if not transcript_id:
+        raise RuntimeError("AssemblyAI did not return a transcription job ID.")
+
+    progress = st.progress(0, text="AssemblyAI is identifying speaker turns…")
+    job = None
+    for attempt in range(120):
+        response = requests.get(
+            f"https://api.assemblyai.com/v2/transcript/{transcript_id}",
+            headers=headers,
+            timeout=30,
+        )
+        response.raise_for_status()
+        job = response.json()
+        status = job.get("status")
+        if status == "completed":
+            progress.progress(100, text="Speaker separation complete.")
+            break
+        if status == "error":
+            raise RuntimeError(job.get("error") or "AssemblyAI could not process this session.")
+        progress.progress(
+            min(95, int((attempt + 1) / 120 * 95)),
+            text="AssemblyAI is transcribing and separating speakers…",
+        )
+        time.sleep(2)
+    else:
+        raise TimeoutError("Speaker separation is taking longer than expected.")
+
+    utterances = job.get("utterances") or []
+    segments = []
+    for utterance in utterances:
+        text = (utterance.get("text") or "").strip()
+        if not text:
+            continue
+        segments.append({
+            "speaker": utterance.get("speaker") or "?",
+            "start": float(utterance.get("start") or 0) / 1000,
+            "end": float(utterance.get("end") or 0) / 1000,
+            "text": text,
+        })
+
+    if not segments:
+        raise RuntimeError("AssemblyAI completed, but no speaker-labelled speech was returned.")
+
+    # Preserve AssemblyAI's speaker labels and timestamps while transliterating Bengali.
+    transcript_text = "\n".join(
+        f"[Speaker {s['speaker']}] [{s['start']:.1f}s–{s['end']:.1f}s]: {s['text']}"
+        for s in segments
+    )
+    if any(0x0980 <= ord(ch) <= 0x09FF for ch in transcript_text):
+        client = OpenAI(api_key=openai_key, timeout=60.0, max_retries=1)
+        converted = client.responses.create(
+            model="gpt-4.1-mini",
+            instructions=(
+                "Convert only Bengali-script text into readable Kolkata Banglish "
+                "(Bengali written in English/Roman letters). Preserve all English words, "
+                "speaker labels, timestamps, numbers, punctuation, line order, repetitions, "
+                "and meaning. Do not translate, summarize, rewrite, or guess unclear words. "
+                "Output only the converted transcript."
+            ),
+            input=transcript_text,
+            store=False,
+        )
+        transcript_text = (converted.output_text or transcript_text).strip()
+
+    return segments, transcript_text
+
+
 consent = st.checkbox(
-    "Both participants have explicitly consented to live audio being sent to OpenAI for transcription.",
+    "Both participants have explicitly consented to live audio being sent to OpenAI and, after the session, AssemblyAI for speaker-separated transcription.",
     key="phase2_live_transcription_consent",
 )
 
@@ -251,9 +368,9 @@ else:
     else:
         st.info(
             "Use the shared-room microphone so both people can be heard. "
-            "The microphone waits for a slightly longer pause before closing each speech turn "
-            "to reduce clipped phrases. For this first stage, the transcript is not assigned "
-            "to a specific speaker."
+            "Live English + Banglish transcription is provided by OpenAI. After you stop "
+            "the microphone, you can run AssemblyAI speaker separation on the temporary "
+            "in-memory audio for a speaker-labelled transcript."
         )
         ctx = webrtc_streamer(
             key="conversa-live-transcription-phase2a",
@@ -273,38 +390,150 @@ else:
             "the original speech. Nothing is saved after the stream ends."
         )
 
+        # Temporary per-browser-session buffer. It is cleared after diarization.
+        st.session_state.setdefault("phase2_audio_chunks", [])
+        st.session_state.setdefault("phase2_audio_cursor", 0)
+        st.session_state.setdefault("phase2_speaker_segments", None)
+        st.session_state.setdefault("phase2_speaker_transcript", "")
+        st.session_state.setdefault("phase2_speaker_error", "")
+
+        if ctx.state.playing and not st.session_state.get("phase2_stream_started", False):
+            st.session_state["phase2_audio_chunks"] = []
+            st.session_state["phase2_audio_cursor"] = 0
+            st.session_state["phase2_speaker_segments"] = None
+            st.session_state["phase2_speaker_transcript"] = ""
+            st.session_state["phase2_speaker_error"] = ""
+            st.session_state["phase2_stream_started"] = True
+        elif not ctx.state.playing:
+            st.session_state["phase2_stream_started"] = False
+
         @st.fragment(run_every="1s")
         def show_live_transcript():
             processor = ctx.audio_processor
-            if not ctx.state.playing or processor is None:
-                st.info("Start the microphone stream using the control above.")
-                return
+            if processor is not None:
+                with processor.lock:
+                    cursor = st.session_state.get("phase2_audio_cursor", 0)
+                    fresh_audio = processor.audio_chunks[cursor:]
+                    if fresh_audio:
+                        st.session_state["phase2_audio_chunks"].extend(fresh_audio)
+                        st.session_state["phase2_audio_cursor"] = cursor + len(fresh_audio)
+                    status = processor.status
+                    error = processor.error
+                    transliteration_warning = processor.transliteration_warning
+                    partial = processor.partial_text
+                    turns = list(processor.completed_turns)
+                    frames = processor.frames_processed
+                if ctx.state.playing:
+                    st.caption(f"Status: {status} · Audio frames received: {frames}")
+                    if error:
+                        st.error(error)
+                    if transliteration_warning:
+                        st.warning(transliteration_warning)
+                    if partial:
+                        st.markdown("**Currently transcribing:**")
+                        st.write(partial)
+                    if turns:
+                        st.markdown("#### Completed transcript")
+                        for index, turn in enumerate(turns, 1):
+                            st.markdown(f"**Turn {index}**")
+                            st.write(turn)
+                    elif not partial and not error:
+                        st.info("Waiting for speech…")
+                    return
 
-            with processor.lock:
-                status = processor.status
-                error = processor.error
-                transliteration_warning = processor.transliteration_warning
-                partial = processor.partial_text
-                turns = list(processor.completed_turns)
-                frames = processor.frames_processed
-
-            st.caption(f"Status: {status} · Audio frames received: {frames}")
-            if error:
-                st.error(error)
-            if transliteration_warning:
-                st.warning(transliteration_warning)
-            if partial:
-                st.markdown("**Currently transcribing:**")
-                st.write(partial)
-            if turns:
-                st.markdown("#### Completed transcript")
-                for index, turn in enumerate(turns, 1):
-                    st.markdown(f"**Turn {index}**")
-                    st.write(turn)
-            elif not partial and not error:
-                st.info("Waiting for speech…")
+            if ctx.state.playing:
+                st.info("Connecting to the live audio processor…")
+            else:
+                st.info(
+                    f"Live stream stopped. Temporary audio captured: "
+                    f"{len(st.session_state['phase2_audio_chunks'])} audio frames."
+                )
 
         show_live_transcript()
+
+        st.divider()
+        st.markdown("### Speaker separation (after stopping)")
+        st.caption(
+            "AssemblyAI will process the session audio and return anonymous speaker labels "
+            "(A, B, etc.) with timestamps. The audio is sent only after you click the button."
+        )
+
+        assemblyai_key = st.secrets.get("ASSEMBLYAI_API_KEY")
+        if ctx.state.playing:
+            st.info("Stop the microphone first. Then you can run speaker separation.")
+        elif st.session_state["phase2_speaker_transcript"]:
+            st.success("Speaker-separated transcript is ready.")
+            role_a = st.selectbox(
+                "Speaker A is:",
+                ["Not confirmed", "Psychologist", "Patient"],
+                key="phase2_role_a",
+            )
+            role_b = "Patient" if role_a == "Psychologist" else (
+                "Psychologist" if role_a == "Patient" else "Not confirmed"
+            )
+            for segment in st.session_state["phase2_speaker_segments"]:
+                label = f"Speaker {segment['speaker']}"
+                if role_a != "Not confirmed":
+                    label = (
+                        role_a if segment["speaker"] == "A"
+                        else role_b if segment["speaker"] == "B"
+                        else f"Speaker {segment['speaker']}"
+                    )
+                st.markdown(
+                    f"**{label}** · {segment['start']:.1f}s–{segment['end']:.1f}s"
+                )
+                st.write(segment["text"])
+            with st.expander("Full speaker-labelled transcript"):
+                st.text(st.session_state["phase2_speaker_transcript"])
+            if st.button("Clear this session's audio and transcript"):
+                st.session_state["phase2_audio_chunks"] = []
+                st.session_state["phase2_audio_cursor"] = 0
+                st.session_state["phase2_speaker_segments"] = None
+                st.session_state["phase2_speaker_transcript"] = ""
+                st.session_state["phase2_speaker_error"] = ""
+                st.rerun()
+        elif st.session_state["phase2_audio_chunks"]:
+            if not assemblyai_key:
+                st.error("ASSEMBLYAI_API_KEY is missing from Streamlit Secrets.")
+            elif not st.secrets.get("OPENAI_API_KEY"):
+                st.error("OPENAI_API_KEY is missing from Streamlit Secrets.")
+            else:
+                if st.button("Separate speakers with AssemblyAI", type="primary"):
+                    try:
+                        with st.spinner("Preparing the temporary audio for AssemblyAI…"):
+                            wav_bytes = make_wav_bytes(st.session_state["phase2_audio_chunks"])
+                        if len(wav_bytes) > 25 * 1024 * 1024:
+                            raise ValueError(
+                                "This session exceeds the current 25 MB processing limit. "
+                                "Please test with a shorter session."
+                            )
+                        with st.spinner("AssemblyAI is identifying speakers and transcribing…"):
+                            segments, labelled_text = assemblyai_speaker_transcription(
+                                wav_bytes,
+                                assemblyai_key,
+                                st.secrets["OPENAI_API_KEY"],
+                            )
+                        st.session_state["phase2_speaker_segments"] = segments
+                        st.session_state["phase2_speaker_transcript"] = labelled_text
+                        # Clear the raw audio from app memory as soon as processing succeeds.
+                        st.session_state["phase2_audio_chunks"] = []
+                        st.session_state["phase2_audio_cursor"] = 0
+                        st.session_state["phase2_speaker_error"] = ""
+                        st.rerun()
+                    except Exception as exc:
+                        st.session_state["phase2_speaker_error"] = (
+                            f"{type(exc).__name__}: {exc}"
+                        )
+                        st.error(
+                            "Speaker separation could not be completed. The temporary audio "
+                            "remains in this session so you can retry or clear it."
+                        )
+                        st.caption(st.session_state["phase2_speaker_error"])
+        else:
+            st.info("Start and stop a short test session first. Then run speaker separation.")
+
+        if st.session_state["phase2_speaker_error"]:
+            st.warning(st.session_state["phase2_speaker_error"])
 
 st.divider()
 st.markdown("### What this stage does")
