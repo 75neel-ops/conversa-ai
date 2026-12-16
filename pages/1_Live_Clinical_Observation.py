@@ -82,6 +82,7 @@ class PatientVideoProcessor(VideoProcessorBase):
         self.last_frame_time = None
         # Locate the Haar-cascade file safely across OpenCV wheel layouts.
         self.detector = None
+        self.detector_status = "Not initialised"
         cascade_name = "haarcascade_frontalface_default.xml"
         cascade_paths = [
             Path(__file__).resolve().parent / cascade_name,
@@ -95,16 +96,32 @@ class PatientVideoProcessor(VideoProcessorBase):
         cascade_paths.append(
             Path(cv2.__file__).resolve().parent / "data" / cascade_name
         )
+        checked_paths = []
         for cascade_path in cascade_paths:
             try:
+                checked_paths.append(f"{cascade_path} (exists={cascade_path.is_file()})")
                 if cascade_path.is_file():
                     detector = cv2.CascadeClassifier(str(cascade_path))
                     if not detector.empty():
                         self.detector = detector
+                        self.detector_status = f"Loaded: {cascade_path.name}"
                         break
-            except Exception:
-                # Keep the live camera usable even if face detection is unavailable.
-                self.detector = None
+                    self.detector_status = (
+                        f"OpenCV found the file but rejected its contents: {cascade_path}"
+                    )
+            except Exception as exc:
+                self.detector_status = (
+                    f"OpenCV load error: {type(exc).__name__}: {exc}"
+                )
+
+        if self.detector is None and self.detector_status in (
+            "Not initialised",
+            "OpenCV found the file but rejected its contents",
+        ):
+            self.detector_status = (
+                "Model file not found in checked locations. "
+                + " | ".join(checked_paths)
+            )
 
     def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
         image = frame.to_ndarray(format="bgr24")
@@ -203,6 +220,10 @@ else:
                     st.caption(
                         "The live camera may still work, but the OpenCV face-detection "
                         "model could not be loaded. No face count is being reported."
+                    )
+                    st.code(
+                        f"OpenCV {cv2.__version__} | {video_processor.detector_status}",
+                        language="text",
                     )
                 else:
                     st.metric("Faces detected in latest frame", faces)
