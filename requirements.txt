@@ -1,4 +1,8 @@
-streamlit
+streamlit>=1.37
 openai
 requests
 reportlab
+streamlit-webrtc
+opencv-python-headless
+av
+numpy
