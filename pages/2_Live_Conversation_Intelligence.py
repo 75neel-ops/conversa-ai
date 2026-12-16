@@ -216,14 +216,14 @@ class LiveTranscriptionProcessor(AudioProcessorBase):
                 if self._queue is not None and not self.error:
                     self._loop.call_soon_threadsafe(self._queue_item, pcm)
 
-                if rms >= 0.008:
+                if rms >= 0.004:
                     self._speech_active = True
                     self._speech_seconds += duration
                     self._silence_seconds = 0.0
                 elif self._speech_active:
                     self._silence_seconds += duration
-                    if self._silence_seconds >= 0.75:
-                        if self._speech_seconds >= 0.25 and self._queue is not None:
+                    if self._silence_seconds >= 1.20:
+                        if self._speech_seconds >= 0.12 and self._queue is not None:
                             self._loop.call_soon_threadsafe(self._queue_item, None)
                         self._speech_active = False
                         self._silence_seconds = 0.0
@@ -251,7 +251,9 @@ else:
     else:
         st.info(
             "Use the shared-room microphone so both people can be heard. "
-            "For this first stage, the transcript is not assigned to a specific speaker."
+            "The microphone waits for a slightly longer pause before closing each speech turn "
+            "to reduce clipped phrases. For this first stage, the transcript is not assigned "
+            "to a specific speaker."
         )
         ctx = webrtc_streamer(
             key="conversa-live-transcription-phase2a",
