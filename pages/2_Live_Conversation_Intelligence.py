@@ -267,7 +267,7 @@ def make_wav_bytes(pcm_chunks, sample_rate=24000):
 
 
 def assemblyai_speaker_transcription(wav_bytes, assemblyai_key, openai_key):
-    """Use the app's existing Bengali-capable AssemblyAI batch diarization workflow."""
+    """Use AssemblyAI for speaker timing and OpenAI Bengali ASR for the actual words."""
     headers = {"authorization": assemblyai_key}
     upload = requests.post(
         "https://api.assemblyai.com/v2/upload",
@@ -309,57 +309,126 @@ def assemblyai_speaker_transcription(wav_bytes, assemblyai_key, openai_key):
         job = response.json()
         status = job.get("status")
         if status == "completed":
-            progress.progress(100, text="Speaker separation complete.")
+            progress.progress(45, text="Speaker turns identified. Rechecking Bengali speech…")
             break
         if status == "error":
             raise RuntimeError(job.get("error") or "AssemblyAI could not process this session.")
         progress.progress(
-            min(95, int((attempt + 1) / 120 * 95)),
-            text="AssemblyAI is transcribing and separating speakers…",
+            min(40, int((attempt + 1) / 120 * 40)),
+            text="AssemblyAI is identifying speaker turns…",
         )
         time.sleep(2)
     else:
         raise TimeoutError("Speaker separation is taking longer than expected.")
 
-    utterances = job.get("utterances") or []
-    segments = []
-    for utterance in utterances:
+    diarized_segments = []
+    for utterance in job.get("utterances") or []:
         text = (utterance.get("text") or "").strip()
         if not text:
             continue
-        segments.append({
+        diarized_segments.append({
             "speaker": utterance.get("speaker") or "?",
             "start": float(utterance.get("start") or 0) / 1000,
             "end": float(utterance.get("end") or 0) / 1000,
             "text": text,
         })
-
-    if not segments:
+    if not diarized_segments:
         raise RuntimeError("AssemblyAI completed, but no speaker-labelled speech was returned.")
 
-    # Preserve AssemblyAI's speaker labels and timestamps while transliterating Bengali.
+    # Use OpenAI's Bengali-constrained audio transcription for words.
+    # AssemblyAI remains the source of speaker labels and turn boundaries.
+    client = OpenAI(api_key=openai_key, timeout=120.0, max_retries=1)
+    audio_file = ("conversa_session.wav", io.BytesIO(wav_bytes), "audio/wav")
+    transcription = client.audio.transcriptions.create(
+        model="whisper-1",
+        file=audio_file,
+        language="bn",
+        response_format="verbose_json",
+        timestamp_granularities=["segment"],
+        prompt=(
+            "The recording is a conversation spoken in Bengali (Bangla), "
+            "with possible English words and Kolkata/West Bengal pronunciation. "
+            "Transcribe Bengali speech in Bengali script. Preserve English words "
+            "in English. Do not translate into Hindi or any other language."
+        ),
+    )
+    whisper_segments = getattr(transcription, "segments", None) or []
+    if not whisper_segments:
+        raise RuntimeError(
+            "Bengali audio transcription returned no timestamped segments. "
+            "Speaker labels were found, but the words could not be reliably re-transcribed."
+        )
+
+    # Attach each Bengali ASR segment to the AssemblyAI speaker turn with the
+    # greatest time overlap. Keep diarization timestamps and speaker labels intact.
+    for diarized in diarized_segments:
+        diarized["verified_text_parts"] = []
+
+    for heard in whisper_segments:
+        heard_start = float(getattr(heard, "start", 0.0))
+        heard_end = float(getattr(heard, "end", heard_start))
+        heard_text = (getattr(heard, "text", "") or "").strip()
+        if not heard_text:
+            continue
+
+        best_match = None
+        best_overlap = 0.0
+        for diarized in diarized_segments:
+            overlap = max(
+                0.0,
+                min(heard_end, diarized["end"]) - max(heard_start, diarized["start"]),
+            )
+            if overlap > best_overlap:
+                best_overlap = overlap
+                best_match = diarized
+
+        if best_match is None or best_overlap <= 0:
+            midpoint = (heard_start + heard_end) / 2
+            nearest = min(
+                diarized_segments,
+                key=lambda item: min(
+                    abs(midpoint - item["start"]),
+                    abs(midpoint - item["end"]),
+                ),
+            )
+            distance = min(
+                abs(midpoint - nearest["start"]),
+                abs(midpoint - nearest["end"]),
+            )
+            if distance <= 1.5:
+                best_match = nearest
+
+        if best_match is not None:
+            best_match["verified_text_parts"].append((heard_start, heard_text))
+
+    segments = []
+    for diarized in diarized_segments:
+        verified_parts = sorted(diarized.pop("verified_text_parts"), key=lambda item: item[0])
+        verified_text = " ".join(part[1] for part in verified_parts).strip()
+        if not verified_text:
+            verified_text = "[কথা স্পষ্টভাবে শনাক্ত করা যায়নি]"
+        segments.append({
+            "speaker": diarized["speaker"],
+            "start": diarized["start"],
+            "end": diarized["end"],
+            "text": verified_text,
+        })
+
+    # Convert only the Bengali-script transcript to Roman Banglish.
     transcript_text = "\n".join(
         f"[Speaker {s['speaker']}] [{s['start']:.1f}s–{s['end']:.1f}s]: {s['text']}"
         for s in segments
     )
-    if any(
-        0x0980 <= ord(ch) <= 0x09FF
-        or 0x0900 <= ord(ch) <= 0x097F
-        for ch in transcript_text
-    ):
-        client = OpenAI(api_key=openai_key, timeout=60.0, max_retries=1)
+    if any(0x0980 <= ord(ch) <= 0x09FF for ch in transcript_text):
         converted = client.responses.create(
             model="gpt-4.1-mini",
             instructions=(
-                "Return the entire speaker-labelled transcript using Roman letters. "
-                "Keep existing English and Roman Banglish unchanged. Transliterate Bengali "
-                "script into readable Kolkata Banglish. If a segment is in Devanagari, treat "
-                "it as a possibly incorrect-script phonetic rendering of the Bengali speech "
-                "and write the closest Bengali pronunciation in Roman Banglish; do NOT "
-                "translate it into Hindi. Preserve every speaker label, timestamp, line order, "
-                "number, and repetition exactly. Do not summarize, rewrite, or invent missing "
-                "words. Mark genuinely unclear words as [unclear]. Output only the converted "
-                "transcript."
+                "Transliterate Bengali-script text into readable Kolkata Banglish "
+                "(Bengali written in Roman letters). This is transliteration, not translation. "
+                "Preserve existing English words, speaker labels, timestamps, line order, "
+                "numbers, and repetitions exactly. Do not rewrite, summarize, or add words. "
+                "If a word is unclear, retain the closest literal transliteration rather "
+                "than inventing a meaning. Output only the converted transcript."
             ),
             input=transcript_text,
             store=False,
@@ -372,6 +441,7 @@ def assemblyai_speaker_transcription(wav_bytes, assemblyai_key, openai_key):
                     segment["text"] = line.split("]: ", 1)[1].strip()
         transcript_text = converted_text
 
+    progress.progress(100, text="Speaker separation and Bengali transcription complete.")
     return segments, transcript_text
 
 
