@@ -362,7 +362,7 @@ def assemblyai_speaker_transcription(wav_bytes, assemblyai_key, openai_key):
 
 
 def generate_post_session_report(segments, openai_key):
-    """Create a general, evidence-led human-behaviour review from the transcript."""
+    """Create a detailed Bengali human-behaviour review from the transcript."""
     transcript_lines = []
     long_gaps = []
     previous_end = None
@@ -374,55 +374,89 @@ def generate_post_session_report(segments, openai_key):
             gap = start - previous_end
             if gap >= 2.5:
                 long_gaps.append(
-                    f"{previous_end:.1f}s–{start:.1f}s ({gap:.1f} seconds between detected speech segments)"
+                    f"{previous_end:.1f}s-{start:.1f}s ({gap:.1f} seconds between detected speech segments)"
                 )
         transcript_lines.append(
-            f"[{start:.1f}s–{end:.1f}s] [{speaker}] {segment.get('text', '')}"
+            f"[{start:.1f}s-{end:.1f}s] [{speaker}] {segment.get('text', '')}"
         )
         previous_end = max(previous_end or 0, end)
 
     gaps_text = "\n".join(f"- {item}" for item in long_gaps) if long_gaps else "- No speech gap of 2.5 seconds or longer was measured between returned segments."
     prompt = (
-        "Prepare a balanced, general human-behaviour and communication-pattern review "
-        "of this conversation. The people may be anyone; do not assume a clinical, "
-        "therapeutic, doctor, psychologist, or patient relationship. Refer to speakers "
-        "as Person A, Person B, etc. Analyse each person separately and their interaction. "
-        "Use only the supplied transcript and measured segment gaps. This is not a diagnosis "
-        "and cannot establish a person's complete or hidden mental state. Do not infer "
-        "mental disorders, personality types, hidden thoughts, intentions, truthfulness, "
-        "deception, or emotions from voice, face, gaze, or body language. Never label anyone "
-        "a liar. Identify only emotional content explicitly expressed in words, with exact "
-        "quotes. Describe possible communication and psychological patterns as tentative "
-        "hypotheses, give alternative explanations, and state confidence/limitations. "
-        "Do not infer stable traits from one short conversation. Do not invent quotes, "
-        "events, causes, or timestamps. If the transcript contains Bengali, Hindi, or any "
-        "other non-English script, do not translate it, guess its meaning, or provide a "
-        "speculative translation. Mark that passage as requiring transcription/language "
-        "verification and exclude its uncertain meaning from psychological interpretation. "
-        "Banglish and English text may be analysed as transcribed, but do not silently "
-        "correct unclear words. Treat long gaps only as measured gaps between detected "
-        "speech segments: they may reflect thinking, turn-taking, silence, microphone/"
-        "network effects, or transcription limits; do not automatically call them "
-        "hesitation, fear, or anxiety. Compare statements only when the wording is clear "
-        "and the timestamps support the comparison; inconsistency is not proof of lying. "
-        "Include these headings: 1. Conversation overview; 2. Person-by-person communication "
-        "patterns; 3. Expressed emotional themes and concerns; 4. Possible attitudes, values, "
-        "beliefs, and recurring themes (only where supported by clear words); "
-        "5. Pauses, turn-taking, and conversational dynamics; 6. Statements that may need "
-        "clarification; 7. Possible strengths and constructive approaches; "
-        "8. Alternative explanations, confidence, and limitations. Keep observations "
-        "specific, balanced, and timestamped. If evidence is insufficient, say so.\n\n"
-        "MEASURED GAPS:\n" + gaps_text + "\n\n"
+        "Create a detailed, careful, general human-behaviour and communication analysis "
+        "of this conversation. The people may be anyone. Never assume a patient, therapist, "
+        "psychologist, doctor, or clinical relationship. Refer to speakers as Person A, "
+        "Person B, etc. Analyse each person separately and the interaction between them. "
+        "Write the entire report in natural, fluent, standard Bengali using Bengali script. "
+        "Do not write the analysis in English. Keep technical terms understandable and, "
+        "where useful, give a short Bengali explanation. Keep quoted evidence exactly as "
+        "it appears in the transcript: do not translate, transliterate, correct, or rewrite "
+        "Banglish or English quotations. Use timestamps exactly as supplied.\n\n"
+        "Use only the transcript and measured gaps. This is an interpretation of expressed "
+        "communication, not access to a person's hidden or complete mental state. Do not "
+        "diagnose mental disorders, assign personality types, infer hidden thoughts or "
+        "intentions, or determine truthfulness or deception. Never call anyone a liar. "
+        "Do not infer emotion from voice, face, gaze, posture, or body language. Discuss "
+        "emotional themes only when clearly expressed in words, with exact supporting "
+        "quotes. Present psychological patterns as tentative possibilities, not facts. "
+        "For each important interpretation, explain the evidence, at least one plausible "
+        "alternative explanation, and a confidence level (low, moderate, or relatively "
+        "strong) based on the clarity and amount of evidence. Do not infer stable traits "
+        "from one brief conversation.\n\n"
+        "If any transcript passage is in Bengali, Hindi, or another non-English script, "
+        "do not translate it, guess its meaning, or create a speculative translation. "
+        "Mark it as requiring language/transcription verification and do not use its "
+        "uncertain meaning as evidence. Banglish and English may be discussed as supplied, "
+        "but unclear wording must be marked unclear, not silently repaired.\n\n"
+        "Treat gaps only as measured intervals between detected speech segments. They may "
+        "reflect thinking, turn-taking, silence, microphone/network effects, or transcription "
+        "limits. Do not automatically call a gap hesitation, fear, discomfort, or anxiety. "
+        "Compare statements only if both are clear, attributable to the same person, and "
+        "timestamped. An apparent inconsistency is a question for clarification, never "
+        "proof of lying. Do not infer confidence, nervousness, aggression, or sincerity "
+        "from speaking speed or volume alone.\n\n"
+        "Make the report detailed and structured under these Bengali headings:\n"
+        "1. কথোপকথনের সামগ্রিক চিত্র — context, duration, number of speakers, topics, "
+        "and limits of the available sample.\n"
+        "2. ব্যক্তি-ভিত্তিক বিশ্লেষণ — for each person separately: conversational role, "
+        "how they initiate/respond, amount of detail, directness, question/answer pattern, "
+        "language use, and changes across the conversation, with timestamps and evidence.\n"
+        "3. আবেগের প্রকাশ ও মানসিক বিষয়বস্তু — only emotions and concerns explicitly "
+        "expressed in words; distinguish direct expression from interpretation.\n"
+        "4. চিন্তার ধরণ, মনোভাব ও বিশ্বাসের সম্ভাব্য ইঙ্গিত — recurring ideas, priorities, "
+        "values, assumptions, and reasoning patterns only where clearly supported; avoid "
+        "personality labels and explain alternative readings.\n"
+        "5. যোগাযোগের ধরন ও পারস্পরিক সম্পর্ক — listening/responding, interruptions if "
+        "the transcript supports them, agreement/disagreement, topic shifts, reciprocity, "
+        "and how one speaker responds to the other.\n"
+        "6. বিরতি, দ্বিধা ও কথার প্রবাহ — list measured gaps with timestamps; distinguish "
+        "measurement from interpretation and explain what cannot be known from audio gaps.\n"
+        "7. বক্তব্যের অসামঞ্জস্য ও স্পষ্টীকরণের জায়গা — compare exact statements and "
+        "timestamps only when justified; otherwise say there is insufficient evidence.\n"
+        "8. শক্তি, ইতিবাচক দিক ও সহায়ক উপাদান — constructive communication, reflection, "
+        "problem-solving, empathy, or resources explicitly visible in the words.\n"
+        "9. সম্ভাব্য মনস্তাত্ত্বিক ব্যাখ্যা — several cautious hypotheses, each linked to "
+        "evidence, alternative explanations, and confidence; do not overstate.\n"
+        "10. পরবর্তী কথোপকথনে অনুসন্ধানের উপযোগী প্রশ্ন — neutral, open-ended questions "
+        "that could clarify uncertainty, not leading or manipulative questions.\n"
+        "11. সারসংক্ষেপ ও সীমাবদ্ধতা — what the conversation supports, what it does not "
+        "support, transcription uncertainties, sample-length limitations, and the need "
+        "for human judgment.\n\n"
+        "Be comprehensive rather than brief. Do not pad the report: if a section lacks "
+        "evidence, say so clearly. Every meaningful observation should include timestamps "
+        "and a short exact quote when available. Do not invent any detail.\n\n"
+        "MEASURED SPEECH GAPS:\n" + gaps_text + "\n\n"
         "SPEAKER-LABELLED TRANSCRIPT:\n" + "\n".join(transcript_lines)
     )
-    client = OpenAI(api_key=openai_key, timeout=90.0, max_retries=1)
+    client = OpenAI(api_key=openai_key, timeout=120.0, max_retries=1)
     response = client.responses.create(
         model="gpt-4.1-mini",
         instructions=(
-            "Write a balanced, evidence-linked report in clear English. Refer to speakers "
-            "only as Person A, Person B, etc. Preserve Banglish and English quotations "
-            "exactly as supplied. Never translate non-English-script text or speculate "
-            "about its meaning. Use timestamps exactly as supplied."
+            "The complete analysis must be written in fluent Bengali using Bengali script. "
+            "Use Bengali headings and explanatory prose. Preserve supplied English and "
+            "Banglish quotations exactly without translation or correction. Use the speaker "
+            "labels Person A, Person B, etc. and preserve timestamps exactly. Be detailed, "
+            "balanced, evidence-based, and explicit about uncertainty."
         ),
         input=prompt,
         store=False,
@@ -554,12 +588,12 @@ else:
             st.divider()
             st.markdown("### Phase 3 · Post-session behaviour and conversation review")
             st.caption(
-                "Generate this after checking the speaker labels and transcript. "
+                "Generate a detailed Bengali report after checking the speaker labels and transcript. "
                 "It reviews all speakers as people, without assuming a patient or psychologist role."
             )
             if st.button("Generate post-session review", type="primary"):
                 try:
-                    with st.spinner("Preparing an evidence-linked conversation review…"):
+                    with st.spinner("Preparing a detailed Bengali conversation analysis…"):
                         st.session_state["phase3_report"] = generate_post_session_report(
                             st.session_state["phase2_speaker_segments"],
                             st.secrets["OPENAI_API_KEY"],
@@ -573,7 +607,7 @@ else:
             if st.session_state.get("phase3_report_error"):
                 st.warning(st.session_state["phase3_report_error"])
             if st.session_state.get("phase3_report"):
-                st.markdown("#### Post-session review")
+                st.markdown("#### কথোপকথনের বিস্তারিত বিশ্লেষণ")
                 st.markdown(st.session_state["phase3_report"])
                 st.caption(
                     "Temporary review: it is held only in this Streamlit session. "
