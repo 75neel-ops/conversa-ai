@@ -38,7 +38,7 @@ st.markdown(
 )
 
 st.title("🧠 Conversa AI")
-st.subheader("Phase 2A · Live Conversation Intelligence")
+st.subheader("Phase 2A + 2B · Live Conversation Intelligence")
 st.caption("Live English / Bengali conversation transcription · Roman-letter preference")
 
 st.warning(
@@ -59,8 +59,8 @@ with st.expander("Privacy and consent", expanded=True):
         - OpenAI and AssemblyAI provider retention policies apply to data sent to them.
         - Stop the stream immediately if either participant withdraws consent.
         - Do not enter names or other identifying details.
-        - Speaker identities are **not** determined in this first live-transcription
-          stage. Do not assume a transcript segment belongs to either participant.
+        - AssemblyAI returns anonymous voice labels (A, B, etc.) after the session.
+          The psychologist must confirm which label belongs to which role.
         """
     )
 
@@ -349,7 +349,13 @@ def assemblyai_speaker_transcription(wav_bytes, assemblyai_key, openai_key):
             input=transcript_text,
             store=False,
         )
-        transcript_text = (converted.output_text or transcript_text).strip()
+        converted_text = (converted.output_text or transcript_text).strip()
+        converted_lines = converted_text.splitlines()
+        if len(converted_lines) == len(segments):
+            for segment, line in zip(segments, converted_lines):
+                if "]: " in line:
+                    segment["text"] = line.split("]: ", 1)[1].strip()
+        transcript_text = converted_text
 
     return segments, transcript_text
 
@@ -542,11 +548,12 @@ st.markdown(
     - Transcribes live audio using OpenAI Realtime transcription.
     - Accepts English and Bengali as expected input languages, with a Roman-letter
       preference for Bengali speech where the model supports it.
-    - Holds transcript text in temporary memory only.
-    - Does not yet separate the psychologist's voice from the patient's voice.
+    - Holds live audio temporarily in memory for optional post-session speaker separation.
+    - Uses AssemblyAI to return anonymous speaker labels and timestamps after the session.
+    - Lets the psychologist manually confirm whether Speaker A or B is the patient.
     - Does not infer emotion, intention, diagnosis, personality, or risk.
     """
 )
 st.caption(
-    "Phase 2A · Live transcription prototype · CONVERSA AI · BUILT & OWNED BY NILANJANC"
+    "Phase 2A + 2B · Live transcription and speaker separation · CONVERSA AI · BUILT & OWNED BY NILANJANC"
 )
